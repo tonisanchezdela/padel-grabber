@@ -23,6 +23,16 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Descargar el modelo de detección de jugadores
+        run: |
+          mkdir -p app/src/main/assets
+          curl -fL --retry 3 -o app/src/main/assets/efficientdet_lite2.tflite \
+            https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/int8/latest/efficientdet_lite2.tflite \
+          || curl -fL --retry 3 -o app/src/main/assets/efficientdet_lite0.tflite \
+            https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/latest/efficientdet_lite0.tflite
+          find app/src/main/assets -name '*.tflite' -size -10k -delete
+          ls -la app/src/main/assets
+
       - name: Compilar
         run: gradle assembleDebug --stacktrace
 

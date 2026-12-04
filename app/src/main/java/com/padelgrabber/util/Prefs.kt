@@ -118,5 +118,10 @@ class Prefs(ctx: Context) {
             return d
         }
 
+    /** Esquinas de la pista en la imagen (8 números de 0 a 1) o "" si no se ha marcado. */
+    var courtCorners: String
+        get() = sp.getString("court_corners", "") ?: ""
+        set(v) = sp.edit().putString("court_corners", v).apply()
+
     val uploadConfigured: Boolean get() = supabaseUrl.startsWith("http") && supabaseKey.isNotBlank()
 }

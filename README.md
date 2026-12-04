@@ -42,7 +42,8 @@ Requisitos: Android 8.0 o superior. Recomendado: móvil de gama media o alta.
 1. *Grabar un partido* → nombres de las parejas, club, pista y reglas.
 2. Coloca el móvil en horizontal, detrás de la pista y a algo de altura, con toda la pista en el encuadre.
 3. *Empezar a grabar*. Apunta cada punto con los botones grandes **+1**, con los **botones de volumen** (subir = A, bajar = B) o con un **mando Bluetooth de fotos**.
-4. ↶ deshace el último punto. *Pausa* para pausar a mano. *Fin* para terminar.
+4. **Pista** (recomendado, una vez por sitio): toca las 4 esquinas de la pista en la pantalla (1 fondo izquierda, 2 fondo derecha, 3 cerca derecha, 4 cerca izquierda). Con eso la app confirma cada saque cuando ve a los cuatro jugadores en su cuadrado, quietos, y el que saca y el que resta detrás de la línea de saque; y se asegura de que antes de cada saque haya una cortinilla.
+5. ↶ deshace el último punto. *Pausa* para pausar a mano. *Fin* para terminar.
 5. Al acabar, la app crea el resumen y el partido con repeticiones y lo sube a la plataforma (se puede desactivar en Ajustes).
 
 **Cámaras extra (otros ángulos)**

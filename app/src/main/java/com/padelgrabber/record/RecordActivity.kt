@@ -35,6 +35,10 @@ import com.padelgrabber.analysis.ArmGestureDetector
 import com.padelgrabber.analysis.FrameAnalyzer
 import com.padelgrabber.analysis.MotionTracker
 import com.padelgrabber.analysis.VideoClock
+import com.padelgrabber.court.CourtModel
+import com.padelgrabber.court.CourtOverlayView
+import com.padelgrabber.court.PlayerDetector
+import com.padelgrabber.court.ServeDetector
 import com.padelgrabber.match.Marker
 import com.padelgrabber.match.Match
 import com.padelgrabber.match.MatchStore
@@ -60,6 +64,7 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 
 /**
  * Pantalla de grabación del móvil principal: cámara, marcador, autopausa,
@@ -125,6 +130,21 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
     private lateinit var camStrip: LinearLayout
     private lateinit var camScroll: HorizontalScrollView
     private lateinit var review: ReviewPanel
+    private lateinit var courtView: CourtOverlayView
+    private lateinit var calibLabel: TextView
+
+    // Detección del saque (4 jugadores en su cuadrado)
+    private var court: CourtModel? = null
+    @Volatile private var serve: ServeDetector? = null
+    private var playerDetector: PlayerDetector? = null
+    private val detectExecutor = Executors.newSingleThreadExecutor()
+    @Volatile private var detecting = false
+    @Volatile private var lastDetectAt = 0L
+    private var lastCortAt = 0L
+    private var lastServeAt = 0L
+    private var lastServeVideo = -1L
+    private var servesConfirmed = 0
+    private var serveFlashUntil = 0L
     private val thumbViews = HashMap<String, ImageView>()
     private val thumbShown = HashMap<String, JFrame>()
 
@@ -154,11 +174,14 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
         score = engine.initial()
         motion = MotionTracker(prefs.motionSensitivity)
         motion.onRally = { s, e -> handler.post { onRallyDetected(s, e) } }
+        court = CourtModel.parse(prefs.courtCorners)
+        serve = court?.let { ServeDetector(it) }
         analyzer.jpegEnabled = true // también hace falta para el videoarbitraje
         analyzer.poseEnabled = prefs.gestureReview
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         hideSystemBars()
         buildUi()
+        courtView.court = court
         FrameHub.reset()
         if (prefs.liveWifi) startLive()
         updateRender()
@@ -179,6 +202,8 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
         discovery?.close()
         analyzer.close()
         FrameHub.stopReplay()
+        detectExecutor.execute { playerDetector?.close() }
+        detectExecutor.shutdown()
         super.onDestroy()
     }
 
@@ -238,6 +263,19 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
         previewView = PreviewView(this)
         previewView.scaleType = PreviewView.ScaleType.FIT_CENTER
         root.addView(previewView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        courtView = CourtOverlayView(this)
+        root.addView(courtView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        calibLabel = TextView(this)
+        calibLabel.setTextColor(Ui.NAVY)
+        calibLabel.typeface = Ui.BOLD
+        calibLabel.textSize = 17f
+        calibLabel.gravity = Gravity.CENTER
+        calibLabel.background = Ui.rounded(Ui.LIME, dp(12).toFloat())
+        calibLabel.setPadding(dp(16), dp(10), dp(16), dp(10))
+        calibLabel.visibility = View.GONE
+        root.addView(calibLabel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(12)
+        })
 
         // Información arriba a la derecha (no se graba: solo se ve en pantalla)
         val info = LinearLayout(this)
@@ -301,6 +339,7 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
         add(ctrl("VAR", 0xCCFF3B30.toInt()) { requestReview("pedido en el móvil principal") })
         add(ctrl("Cámaras", 0xCC132B4A.toInt()) { toggleCams() })
         add(ctrl("Directo", 0xCC132B4A.toInt()) { showLiveInfo() })
+        add(ctrl("Pista", 0xCC132B4A.toInt()) { calibrateCourt() })
         add(ctrl("Fin", 0xCC1D3A60.toInt()) { confirmStop() })
         root.addView(controls, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
             bottomMargin = dp(16)
@@ -440,8 +479,16 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
             "Directo: ${ip ?: "sin wifi"}:$LIVE_PORT · PIN ${prefs.pin}\n$cams cámaras extra · ${live?.viewers ?: 0} viendo"
         } else ""
         val gp = gesture.progress
-        gestureLabel.text = if (gp > 0.05f) "✋ VAR ${(gp * 3).toInt() + 1} s" else ""
+        gestureLabel.text = when {
+            gp > 0.05f -> "✋ VAR ${(gp * 3).toInt() + 1} s"
+            now < serveFlashUntil -> "✓ SAQUE ($servesConfirmed)"
+            else -> ""
+        }
         checkAutoPause(now)
+        if (motion.activeFor(now) >= 3000) serve?.arm()
+        if (phase == Phase.READY && court == null && !courtView.isCalibrating) {
+            statusLabel.text = "Pulsa «Pista» y marca las esquinas\npara confirmar cada saque"
+        }
         refreshThumbs()
     }
 
@@ -469,6 +516,7 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
     private fun showCortinilla(title: String, subtitle: String, durationMs: Long, style: Int = Cortinilla.FULL) {
         cortinilla = Cortinilla(title, subtitle, SystemClock.uptimeMillis(), durationMs, style)
         cortSeq++
+        lastCortAt = SystemClock.uptimeMillis()
         updateRender()
     }
 
@@ -494,7 +542,96 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
         rallyCount++
         match.markers.add(Marker(Marker.RALLY, endVideo, startVideo.toString()))
         save()
-        if (prefs.autoRally) pointCortinilla()
+        serve?.arm()
+        // Con la pista marcada, una sola cortinilla por saque (salvo que pase mucho rato)
+        val now = SystemClock.uptimeMillis()
+        val serveSeen = serve != null && servesConfirmed > 0
+        val allowed = !serveSeen || lastServeAt > lastCortAt || now - lastCortAt > 25_000
+        if (prefs.autoRally && allowed) pointCortinilla()
+    }
+
+    // ------------------------------------------------------------------ Saque (4 jugadores)
+
+    private val courtHelp = "Toca las 4 esquinas de la pista:\n1 fondo izquierda · 2 fondo derecha · 3 cerca derecha · 4 cerca izquierda"
+
+    private fun calibrateCourt() {
+        if (courtView.isCalibrating) {
+            courtView.cancelCalibration()
+            return
+        }
+        calibLabel.text = courtHelp
+        calibLabel.visibility = View.VISIBLE
+        courtView.startCalibration { m ->
+            calibLabel.visibility = View.GONE
+            if (m == null) {
+                Ui.toast(this, "No se ha guardado la pista")
+                return@startCalibration
+            }
+            prefs.courtCorners = m.serialize()
+            court = m
+            serve = ServeDetector(m)
+            Ui.toast(this, "Pista guardada. Los puntos verdes son los jugadores que detecta.")
+        }
+    }
+
+    /** Se busca a los jugadores unas dos veces por segundo (en otro hilo). */
+    private fun maybeDetectPlayers(jpeg: ByteArray) {
+        val sd = serve ?: return
+        val now = SystemClock.uptimeMillis()
+        if (detecting || now - lastDetectAt < 450) return
+        detecting = true
+        lastDetectAt = now
+        detectExecutor.execute {
+            try {
+                val det = playerDetector ?: PlayerDetector(this).also { playerDetector = it }
+                if (!det.available) {
+                    handler.post { onDetectorMissing() }
+                    return@execute
+                }
+                val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return@execute
+                val pts = det.detect(bmp)
+                bmp.recycle()
+                handler.post { onPlayers(sd, pts) }
+            } catch (_: Throwable) {
+            } finally {
+                detecting = false
+            }
+        }
+    }
+
+    private var detectorWarned = false
+
+    private fun onDetectorMissing() {
+        serve = null
+        if (!detectorWarned) {
+            detectorWarned = true
+            Ui.toast(this, "Este móvil no puede detectar a los jugadores: los saques no se confirmarán")
+        }
+    }
+
+    private fun onPlayers(sd: ServeDetector, pts: List<android.graphics.PointF>) {
+        if (sd !== serve) return
+        courtView.players = pts
+        val now = SystemClock.uptimeMillis()
+        val quiet = motion.smoothed < motion.threshold()
+        val confirmed = sd.onDetections(now, pts, quiet)
+        courtView.formation = sd.formationNow
+        if (confirmed && phase == Phase.PLAYING) onServeDetected()
+    }
+
+    /** Cuatro jugadores en su sitio: saque de un punto nuevo. Antes tiene que haber cortinilla. */
+    private fun onServeDetected() {
+        val now = SystemClock.uptimeMillis()
+        if (servesConfirmed > 0 && lastCortAt <= lastServeAt && !review.isOpen) {
+            lastPointCortAt = 0
+            pointCortinilla()
+        }
+        lastServeAt = now
+        lastServeVideo = clock.now(now)
+        servesConfirmed++
+        match.markers.add(Marker(Marker.SERVE, lastServeVideo, ""))
+        save()
+        serveFlashUntil = now + 2500
     }
 
     private fun scoreLine(): String {
@@ -656,9 +793,11 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
         val nowUp = SystemClock.uptimeMillis()
         val nowV = clock.now(nowUp)
         // Si el detector vio el punto, usamos su inicio; si no, lo estimamos
-        val start = if (lastRallyStart >= 0 && lastRallyEnd > lastPointVideo && nowV - lastRallyEnd < 20_000) {
-            lastRallyStart
-        } else motion.rallyStart(lastPointVideo, nowV)
+        val start = when {
+            lastServeVideo > lastPointVideo && nowV - lastServeVideo < 180_000 -> lastServeVideo
+            lastRallyStart >= 0 && lastRallyEnd > lastPointVideo && nowV - lastRallyEnd < 20_000 -> lastRallyStart
+            else -> motion.rallyStart(lastPointVideo, nowV)
+        }
         val before = score
         val out = engine.point(before, team)
         history.add(before)
@@ -840,6 +979,7 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
 
     override fun onJpeg(jpeg: ByteArray, width: Int, height: Int) {
         FrameHub.push(FrameHub.MAIN, "Principal", jpeg)
+        maybeDetectPlayers(jpeg)
     }
 
     override fun onPose(pose: Pose, width: Int, height: Int, wallMs: Long) {

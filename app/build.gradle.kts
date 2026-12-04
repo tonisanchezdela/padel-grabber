@@ -43,6 +43,11 @@ android {
         jvmTarget = "17"
     }
 
+    // Los modelos de MediaPipe tienen que ir sin comprimir
+    androidResources {
+        noCompress += "tflite"
+    }
+
     packaging {
         resources {
             excludes += setOf("META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*")
@@ -73,6 +78,7 @@ dependencies {
     implementation("com.google.android.gms:play-services-tasks:18.2.0")
     implementation("com.google.guava:guava:33.3.1-android")
     implementation("androidx.arch.core:core-common:2.2.0")
+    implementation("com.google.mediapipe:tasks-vision:0.10.14")
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
