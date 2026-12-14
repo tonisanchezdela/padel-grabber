@@ -36,6 +36,10 @@ ENTRENAMIENTOS, MULTIMEDIA (grabar, directo y vídeos) y YO siguen igual para to
 
 Los pagos funcionan con **saldo**: el jugador paga en recepción y el club se lo carga en el monedero. Las reservas, bonos y cuotas se descuentan de ese saldo (o se pagan en recepción). El pago con tarjeta está **solo de ejemplo** (no cobra nada) hasta que se conecte una pasarela.
 
+## La app por enlace (web)
+
+**https://tonisanchezdela.github.io/padel-grabber/app/** — la misma app (PARTIDAS, ENTRENAMIENTOS, MULTIMEDIA y YO) en el navegador, sin instalar nada y siempre en su última versión. Se puede añadir a la pantalla de inicio del móvil. Lo que usa la cámara (grabar, directo, análisis de golpes) sigue en la app Android.
+
 ## Actualizaciones automáticas
 
 - **App**: siempre en el mismo enlace, `https://github.com/tonisanchezdela/padel-grabber/releases/latest/download/PadelGrabber.apk`. La app avisa sola al abrirse cuando hay versión nueva (y en YO › *Buscar actualización*).

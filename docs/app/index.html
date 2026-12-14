@@ -1,0 +1,692 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<!-- Padel Grabber · desarrollada exclusivamente por Antonio Sanchez. Todos los derechos reservados. Huella b337b22f2eb9e7fc7b7242f75ecc2c06976767d63ad562f9a4a5f9c63102dbd1 -->
+<meta name="author" content="Antonio Sanchez">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B1D33">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Padel Grabber">
+<title>Padel Grabber · Mi club</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<script src="../config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+  :root { --navy:#0B1D33; --navy2:#132B4A; --navy3:#1D3A60; --lime:#C6FF00; --grey:#9FB3C8; --red:#FF7A6B; --open:#8957E5; --mine:#FFD60A; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { margin:0; background:var(--navy); color:#fff; font-family:"Roboto Condensed","Arial Narrow",system-ui,sans-serif; font-size:16px; }
+  a { color:var(--lime); }
+  header { position:sticky; top:0; z-index:5; background:rgba(11,29,51,.97); border-bottom:1px solid var(--navy3); padding:calc(env(safe-area-inset-top) + 10px) 16px 10px; display:flex; align-items:center; gap:10px; }
+  .ball { width:28px; height:28px; border-radius:50%; background:var(--lime); position:relative; overflow:hidden; flex:none; }
+  .ball:before,.ball:after { content:""; position:absolute; top:4px; width:19px; height:20px; border:2px solid #fff; border-radius:50%; }
+  .ball:before { left:-13px; } .ball:after { right:-13px; }
+  .brand { font-weight:800; font-size:19px; } .brand b { color:var(--lime); }
+  #back { margin-left:auto; color:var(--lime); font-weight:800; cursor:pointer; display:none; }
+  main { max-width:640px; margin:0 auto; padding:14px 14px calc(env(safe-area-inset-bottom) + 40px); }
+  h1 { font-size:26px; margin:6px 0 4px; } h2 { font-size:19px; margin:20px 0 8px; }
+  p { margin:6px 0; }
+  .muted { color:var(--grey); font-size:14px; }
+  .lime { color:var(--lime); } .neg { color:var(--red); }
+  .card { background:var(--navy2); border:1px solid var(--navy3); border-radius:16px; padding:14px; margin:10px 0; }
+  .tiles { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:12px; }
+  .tile { background:var(--navy2); border:1px solid var(--navy3); border-radius:16px; padding:16px 12px; cursor:pointer; }
+  .tile:active { background:var(--navy3); }
+  .tile i { font-style:normal; font-size:26px; display:block; margin-bottom:6px; }
+  .tile b { display:block; font-size:17px; } .tile span { color:var(--grey); font-size:13px; }
+  .btn { display:inline-block; font:inherit; font-weight:800; border:0; border-radius:12px; padding:12px 16px; background:var(--navy3); color:#fff; cursor:pointer; text-decoration:none; text-align:center; }
+  .btn.prim { background:var(--lime); color:var(--navy); }
+  .btn.red { background:#c0392b; }
+  .btn.block { display:block; width:100%; margin:8px 0; }
+  .chip { display:inline-block; font:inherit; font-size:14px; font-weight:800; border:0; border-radius:10px; padding:8px 11px; margin:3px 4px 3px 0; background:var(--navy3); color:#fff; cursor:pointer; white-space:nowrap; }
+  .chip.prim { background:var(--lime); color:var(--navy); }
+  .chip.open { background:var(--open); } .chip.mine { background:var(--mine); color:var(--navy); }
+  .chip.off { opacity:.35; cursor:default; } .chip.full { opacity:.5; }
+  .scroll { overflow-x:auto; white-space:nowrap; padding-bottom:4px; }
+  input, select, textarea { font:inherit; width:100%; padding:12px; border-radius:12px; border:1px solid var(--navy3); background:var(--navy); color:#fff; margin:4px 0 8px; }
+  textarea { min-height:110px; }
+  label { color:var(--grey); font-size:14px; display:block; margin-top:6px; }
+  .opt { display:flex; align-items:center; gap:10px; padding:8px 0; } .opt input { width:auto; margin:0; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .big { font-size:34px; font-weight:800; }
+  .seat { padding:4px 0; }
+  .mov { display:flex; justify-content:space-between; gap:10px; padding:8px 0; border-bottom:1px solid var(--navy3); }
+  .sheet { position:fixed; inset:0; background:rgba(0,0,0,.65); display:none; align-items:flex-end; justify-content:center; z-index:20; }
+  .sheet.on { display:flex; }
+  .sheet .box { background:var(--navy2); border-radius:20px 20px 0 0; padding:18px 16px calc(env(safe-area-inset-bottom) + 18px); width:min(640px,100%); max-height:90vh; overflow:auto; }
+  .toast { position:fixed; bottom:calc(env(safe-area-inset-bottom) + 18px); left:50%; transform:translateX(-50%); background:var(--lime); color:var(--navy); font-weight:800; padding:12px 16px; border-radius:12px; display:none; z-index:30; max-width:90%; text-align:center; }
+  .toast.err { background:#c0392b; color:#fff; }
+  .pill { display:inline-block; padding:2px 8px; border-radius:10px; font-size:12px; font-weight:800; background:var(--navy3); }
+  .unread { color:var(--lime); }
+  .demo { color:#FFD60A; font-size:13px; font-weight:800; }
+  .menu { display:flex; align-items:center; gap:16px; background:var(--navy2); border:1px solid var(--navy3); border-radius:18px; padding:18px; margin:12px 0; cursor:pointer; }
+  .menu:active { background:var(--navy3); }
+  .menu .ic { width:60px; height:60px; border-radius:16px; background:rgba(198,255,0,.13); display:flex; align-items:center; justify-content:center; flex:none; }
+  .menu b { display:block; font-size:21px; } .menu span { color:var(--grey); font-size:14px; }
+  .menu .arr { margin-left:auto; color:var(--lime); font-size:30px; }
+  .bul { margin:6px 0 6px 2px; } .bul li { margin:5px 0; }
+  .appnote { border-left:3px solid var(--lime); padding:8px 12px; background:rgba(198,255,0,.06); border-radius:0 12px 12px 0; margin:10px 0; }
+</style>
+</head>
+<body>
+<header><div class="ball"></div><div class="brand">PADEL <b>GRABBER</b></div><div id="back">← Menú</div></header>
+<main id="app"><p class="muted">Cargando…</p></main>
+<div class="sheet" id="sheet"><div class="box" id="sheetBox"></div></div>
+<div class="toast" id="toast"></div>
+<script>
+(function () {
+  var cfg = window.PG_CONFIG || {};
+  var app = document.getElementById('app');
+  if (!cfg.supabaseUrl || !cfg.anonKey || !window.supabase) { app.innerHTML = '<p class="neg">No se puede conectar con el club.</p>'; return; }
+  var sb = window.supabase.createClient(cfg.supabaseUrl, cfg.anonKey);
+  var APK = 'https://github.com/tonisanchezdela/padel-grabber/releases/latest/download/PadelGrabber.apk';
+  var uid = null, me = null, club = null, view = 'menu', creating = false, selDay = null, afterLogin = 'partidas', guiaSel = null;
+  var ICONS = {"partidas": "<svg viewBox=\"0 0 24 24\" width=\"34\" height=\"34\"><path d=\"M9.5,2.5a6.5,6.5 0 1,1 0,13a6.5,6.5 0 1,1 0,-13z\" fill=\"none\" stroke=\"#C6FF00\" stroke-width=\"2\"/><path d=\"M14.5,13.5L20.5,19.5\" fill=\"none\" stroke=\"#C6FF00\" stroke-width=\"3\" stroke-linecap=\"round\"/><path d=\"M8,7.5a1,1 0 1,1 0,2a1,1 0 1,1 0,-2z\" fill=\"#C6FF00\"/><path d=\"M11,7.5a1,1 0 1,1 0,2a1,1 0 1,1 0,-2z\" fill=\"#C6FF00\"/><path d=\"M9.5,10.5a1,1 0 1,1 0,2a1,1 0 1,1 0,-2z\" fill=\"#C6FF00\"/><path d=\"M19.5,2a2.5,2.5 0 1,1 0,5a2.5,2.5 0 1,1 0,-5z\" fill=\"#C6FF00\"/></svg>", "entrenos": "<svg viewBox=\"0 0 24 24\" width=\"34\" height=\"34\"><path d=\"M12,5.5a7.5,7.5 0 1,1 0,15a7.5,7.5 0 1,1 0,-15z\" fill=\"none\" stroke=\"#C6FF00\" stroke-width=\"2\"/><path d=\"M9.5,1.5h5v2.2h-5z\" fill=\"#C6FF00\"/><path d=\"M12,13L12,9\" fill=\"none\" stroke=\"#C6FF00\" stroke-width=\"2\" stroke-linecap=\"round\"/><path d=\"M18.2,6.2L19.6,4.8\" fill=\"none\" stroke=\"#C6FF00\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg>", "multimedia": "<svg viewBox=\"0 0 24 24\" width=\"34\" height=\"34\"><path d=\"M3,5.5h18v13h-18z\" fill=\"none\" stroke=\"#C6FF00\" stroke-width=\"2\" stroke-linejoin=\"round\"/><path d=\"M10,9l5.5,3l-5.5,3z\" fill=\"#C6FF00\"/><path d=\"M6,20.5h12v1.5h-12z\" fill=\"#C6FF00\"/></svg>", "yo": "<svg viewBox=\"0 0 24 24\" width=\"34\" height=\"34\"><path d=\"M12,3.5a4.2,4.2 0 1,1 0,8.4a4.2,4.2 0 1,1 0,-8.4z\" fill=\"none\" stroke=\"#C6FF00\" stroke-width=\"2\"/><path d=\"M4,21c0,-4.5 3.6,-7 8,-7s8,2.5 8,7\" fill=\"none\" stroke=\"#C6FF00\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg>"};
+  var RES = 'id,pista_id,inicio,fin,tipo,estado,precio,plazas,nivel_min,nivel_max,nivel_creador,creada_por,notas,pistas(nombre),reserva_jugadores(id,user_id,invitado)';
+
+  // ------------------------------------------------------------ utilidades
+  function esc(s) { var d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
+  function eur(v) { return Number(v || 0).toLocaleString('es-ES', { style: 'currency', currency: 'EUR' }); }
+  function niv(v) { return Number(v || 0).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+  function q(r) { if (r.error) throw r.error; return r.data; }
+  function rpc(n, p) { return sb.rpc(n, p || {}).then(q); }
+  function val(id) { var e = document.getElementById(id); return e ? e.value : ''; }
+  function $(id) { return document.getElementById(id); }
+  function toast(m, err) { var t = $('toast'); t.textContent = m; t.className = 'toast' + (err ? ' err' : ''); t.style.display = 'block'; clearTimeout(t._t); t._t = setTimeout(function () { t.style.display = 'none'; }, 3500); }
+  function fail(e) { toast(nice((e && (e.message || e.error_description)) || String(e)), true); }
+  function nice(m) {
+    if (/Invalid login/i.test(m)) return 'Correo o contraseña incorrectos';
+    if (/Email not confirmed/i.test(m)) return 'Confirma tu correo: te enviamos un enlace al registrarte';
+    if (/already registered/i.test(m)) return 'Ese correo ya tiene cuenta. Entra con él';
+    if (/Password should be/i.test(m)) return 'La contraseña debe tener al menos 6 caracteres';
+    if (/rate limit/i.test(m)) return 'Demasiados intentos. Espera un poco';
+    return m;
+  }
+  function sheet(html) { var b = $('sheetBox'); b.onclick = null; b.innerHTML = html; $('sheet').classList.add('on'); }
+  function close() { $('sheet').classList.remove('on'); }
+  $('sheet').addEventListener('click', function (e) { if (e.target.id === 'sheet') close(); });
+  function dayOf(d) { return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+  function today() { return dayOf(new Date()); }
+  function addDays(ymd, n) { var x = new Date(ymd + 'T12:00:00'); x.setDate(x.getDate() + n); return dayOf(x); }
+  function fday(s) { var t = new Date(s).toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' }); return t.charAt(0).toUpperCase() + t.slice(1); }
+  function fshort(ymd) { return new Date(ymd + 'T12:00:00').toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric', month: 'short' }); }
+  function fhour(s) { return new Date(s).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }); }
+  function fdt(s) { return new Date(s).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' }) + ' ' + fhour(s); }
+  function slots(ymd) {
+    var dur = club.duracion_min, out = [], t = new Date(ymd + 'T' + club.abre), c = new Date(ymd + 'T' + club.cierra);
+    while (t.getTime() + dur * 60000 <= c.getTime()) { out.push(new Date(t)); t = new Date(t.getTime() + dur * 60000); }
+    return out;
+  }
+  function opt(name, value, text, checked) { return '<label class="opt"><input type="radio" name="' + name + '" value="' + value + '"' + (checked ? ' checked' : '') + '> ' + text + '</label>'; }
+  function radio(name) { var r = document.querySelector('input[name="' + name + '"]:checked'); return r ? r.value : ''; }
+  function names(id) { return val(id).split(',').map(function (x) { return x.trim(); }).filter(Boolean); }
+
+  // ------------------------------------------------------------ navegación
+  var VIEWS = { menu: menu, partidas: home, abiertas: abiertas, reservar: reservar, mis: misPartidas, mensajes: mensajes, saldo: saldo, nivel: nivel,
+    noticias: noticias, login: login, entrenos: entrenos, guia: guia, multimedia: multimedia, yo: yo };
+  var PARENT = { partidas: 'menu', entrenos: 'menu', multimedia: 'menu', yo: 'menu', login: 'menu', guia: 'entrenos',
+    abiertas: 'partidas', reservar: 'partidas', mis: 'partidas', mensajes: 'partidas', saldo: 'partidas', nivel: 'partidas', noticias: 'partidas' };
+  var NAMES = { menu: 'Menú', partidas: 'Partidas', entrenos: 'Entrenamientos' };
+  var NEEDS_LOGIN = { partidas: 1, abiertas: 1, reservar: 1, mis: 1, mensajes: 1, saldo: 1, nivel: 1, noticias: 1 };
+  function go(v) {
+    if (!VIEWS[v]) v = 'menu';
+    if (NEEDS_LOGIN[v] && !me) { afterLogin = v; v = 'login'; }
+    view = v; window.scrollTo(0, 0);
+    var par = v === 'guia' && !guiaSel ? 'entrenos' : v === 'guia' ? 'guia' : PARENT[v];
+    $('back').style.display = v === 'menu' ? 'none' : 'block';
+    $('back').textContent = '← ' + (par === 'guia' ? 'Guía' : NAMES[par] || 'Menú');
+    app.onclick = null;
+    app.innerHTML = '<p class="muted">Cargando…</p>';
+    if (v !== 'menu' && v !== 'login') history.replaceState(null, '', '#' + v); else history.replaceState(null, '', location.pathname);
+    Promise.resolve().then(VIEWS[v]).catch(function (e) {
+      app.innerHTML = '<p class="neg">' + esc(nice(e.message || String(e))) + '</p><button class="btn block" id="retry">Reintentar</button>';
+      $('retry').onclick = function () { go(view); };
+    });
+  }
+  $('back').onclick = function () {
+    if (view === 'guia' && guiaSel) { guiaSel = null; go('guia'); return; }
+    go(PARENT[view] || 'menu');
+  };
+
+  // ------------------------------------------------------------ entrada
+  function login() {
+    app.innerHTML = '<h1>' + (creating ? 'Crear cuenta' : 'Entra en tu club') + '</h1>' +
+      '<p class="muted">Reserva pista, apúntate a partidas de tu nivel, usa tu monedero y habla con el club. Es la misma cuenta que en la app.</p>' +
+      (creating ? '<label>Tu nombre y apellido</label><input id="ln" autocomplete="name">' : '') +
+      '<label>Correo</label><input id="le" type="email" autocomplete="email">' +
+      '<label>Contraseña</label><input id="lp" type="password" autocomplete="' + (creating ? 'new-password' : 'current-password') + '">' +
+      '<p id="lm" class="lime"></p>' +
+      '<button class="btn prim block" id="lb">' + (creating ? 'Crear mi cuenta' : 'Entrar') + '</button>' +
+      '<button class="btn block" id="lt">' + (creating ? 'Ya tengo cuenta: entrar' : 'No tengo cuenta: crearla') + '</button>' +
+      (creating ? '' : '<button class="btn block" id="lf">He olvidado la contraseña</button>');
+    $('lt').onclick = function () { creating = !creating; login(); };
+    $('lb').onclick = function () {
+      var e = val('le').trim(), p = val('lp');
+      if (e.indexOf('@') < 0 || p.length < 6) { $('lm').textContent = 'Escribe tu correo y una contraseña de al menos 6 caracteres'; return; }
+      $('lm').textContent = 'Un momento…';
+      if (creating) {
+        var n = val('ln').trim(); if (!n) { $('lm').textContent = 'Escribe tu nombre'; return; }
+        sb.auth.signUp({ email: e, password: p, options: { data: { nombre: n }, emailRedirectTo: location.origin + location.pathname } }).then(function (r) {
+          if (r.error) throw r.error;
+          if (r.data.session) start(); else { creating = false; login(); toast('Te hemos enviado un correo. Confírmalo y después entra.'); }
+        }).catch(function (x) { $('lm').textContent = nice(x.message); });
+      } else {
+        sb.auth.signInWithPassword({ email: e, password: p }).then(function (r) { if (r.error) throw r.error; start(); })
+          .catch(function (x) { $('lm').textContent = nice(x.message); });
+      }
+    };
+    if ($('lf')) $('lf').onclick = function () {
+      var e = val('le').trim(); if (e.indexOf('@') < 0) { $('lm').textContent = 'Escribe tu correo arriba'; return; }
+      sb.auth.resetPasswordForEmail(e, { redirectTo: location.origin + location.pathname }).then(function (r) {
+        if (r.error) throw r.error; $('lm').textContent = 'Te hemos enviado un correo para cambiar la contraseña';
+      }).catch(function (x) { $('lm').textContent = nice(x.message); });
+    };
+  }
+
+  function hashView() { var h = location.hash.slice(1); return VIEWS[h] && h !== 'login' ? h : 'menu'; }
+  function start(target) {
+    return sb.auth.getUser().then(function (r) {
+      var u = r.data && r.data.user; if (!u) { me = null; go(target || hashView()); return; }
+      uid = u.id;
+      return sb.from('profiles').select('id,nombre,nivel,rol,club_id,email').eq('id', uid).single().then(q).then(function (p) {
+        me = p;
+        return sb.from('clubs').select('*').eq('id', p.club_id).single().then(q).then(function (c) {
+          club = c;
+          go(target || (view === 'login' ? afterLogin : hashView()));
+        });
+      });
+    }).catch(function (e) { toast(nice(e.message), true); me = null; go('menu'); });
+  }
+
+  sb.auth.onAuthStateChange(function (ev) {
+    if (ev === 'PASSWORD_RECOVERY') {
+      sheet('<h2>Nueva contraseña</h2><input id="np" type="password" placeholder="Al menos 6 caracteres"><button class="btn prim block" id="npok">Guardar</button>');
+      $('npok').onclick = function () {
+        sb.auth.updateUser({ password: val('np') }).then(function (r) { if (r.error) throw r.error; close(); toast('Contraseña cambiada'); start(); }).catch(fail);
+      };
+    }
+  });
+
+  // ------------------------------------------------------------ inicio
+  function home() {
+    var nowIso = new Date().toISOString();
+    return Promise.all([
+      sb.from('monederos').select('saldo').eq('user_id', uid).maybeSingle().then(q),
+      sb.from('reserva_jugadores').select('reservas(inicio,estado,pistas(nombre))').eq('user_id', uid).then(q),
+      sb.from('mensajes').select('id,de').order('creado', { ascending: false }).limit(100).then(q),
+      sb.from('mensajes_leidos').select('mensaje_id').eq('user_id', uid).then(q)
+    ]).then(function (r) {
+      var saldo = r[0] ? Number(r[0].saldo) : 0;
+      var next = r[1].map(function (x) { return x.reservas; }).filter(function (x) { return x && x.estado === 'confirmada' && x.inicio > nowIso; })
+        .sort(function (a, b) { return a.inicio < b.inicio ? -1 : 1; })[0];
+      var read = {}; r[3].forEach(function (x) { read[x.mensaje_id] = 1; });
+      var unread = r[2].filter(function (m) { return m.de !== uid && !read[m.id]; }).length;
+      var T = [['abiertas', '🙋', 'Partidas abiertas', 'Apúntate a una de tu nivel'], ['reservar', '📅', 'Reservar pista', 'Elige día, pista y hora'],
+        ['mis', '🎾', 'Mis partidas', 'Próximas y anteriores'], ['mensajes', '✉️', 'Mensajes' + (unread ? ' (' + unread + ')' : ''), 'Con el club y jugadores'],
+        ['saldo', '💶', 'Saldo y bonos', 'Monedero, bonos y cuota'], ['nivel', '📈', 'Mi nivel', 'Tu nivel y su historial'],
+        ['noticias', '📰', 'Noticias', 'Novedades y promociones']];
+      app.innerHTML = '<h1>Hola, ' + esc((me.nombre || '').split(' ')[0] || 'jugador') + '</h1><p class="muted">' + esc(club.nombre) + '</p>' +
+        '<div class="card"><div class="row" style="justify-content:space-between"><div><div class="muted">Saldo</div><div class="big ' + (saldo < 0 ? 'neg' : 'lime') + '">' + eur(saldo) + '</div></div>' +
+        '<div style="text-align:right"><div class="muted">Nivel</div><div class="big">' + niv(me.nivel) + '</div></div></div>' +
+        (next ? '<p>Próxima: <b>' + fday(next.inicio) + ' a las ' + fhour(next.inicio) + '</b> · ' + esc(next.pistas ? next.pistas.nombre : '') + '</p>' : '<p class="muted">No tienes partidas próximas.</p>') +
+        (unread ? '<button class="chip prim" data-go="mensajes">✉ ' + unread + ' mensaje' + (unread > 1 ? 's' : '') + ' sin leer</button>' : '') + '</div>' +
+        '<div class="tiles">' + T.map(function (t) { return '<div class="tile" data-go="' + t[0] + '"><i>' + t[1] + '</i><b>' + t[2] + '</b><span>' + t[3] + '</span></div>'; }).join('') + '</div>' +
+        '';
+      app.onclick = function (e) { var t = e.target.closest('[data-go]'); if (t) go(t.dataset.go); };
+    });
+  }
+
+  // ------------------------------------------------------------ menú principal (igual que la app)
+  function menu() {
+    var name = me && me.nombre ? me.nombre.split(' ')[0] : '';
+    var T = [['partidas', 'PARTIDAS', 'Reservas, partidas abiertas, saldo, bonos, mensajes y tu nivel'],
+      ['entrenos', 'ENTRENAMIENTOS', 'Biomecánica de tus golpes y guía de técnica'],
+      ['multimedia', 'MULTIMEDIA', 'Grabar y emitir partidos, tus vídeos, resúmenes, repeticiones y ajustes de grabación'],
+      ['yo', 'YO', 'Tu perfil, tu cuenta del club y la app']];
+    app.innerHTML = '<h1>' + (name ? 'Hola, ' + esc(name) : 'Menú principal') + '</h1><p class="muted">¿Qué quieres hacer?</p>' +
+      T.map(function (t) {
+        return '<div class="menu" data-go="' + t[0] + '"><div class="ic">' + ICONS[t[0] === 'entrenos' ? 'entrenos' : t[0]] + '</div><div><b>' + t[1] + '</b><span>' + t[2] + '</span></div><div class="arr">›</div></div>';
+      }).join('');
+    app.onclick = function (e) { var t = e.target.closest('[data-go]'); if (t) go(t.dataset.go); };
+  }
+
+  function appOnly(what) {
+    sheet('<h2>' + esc(what) + '</h2><p>Esto usa la cámara y los sensores del móvil, así que se hace desde la app Android de Padel Grabber.</p>' +
+      '<a class="btn prim block" href="' + APK + '">Descargar la app</a><button class="btn block" id="ax">Cerrar</button>');
+    $('ax').onclick = close;
+  }
+
+  // ------------------------------------------------------------ ENTRENAMIENTOS
+  function entrenos() {
+    app.innerHTML = '<h1>Entrenamientos</h1><p class="muted">Analiza la biomecánica de tus golpes con la cámara del móvil.</p>' +
+      '<button class="btn prim block" data-app="Analizar golpes en directo">Analizar golpes en directo</button>' +
+      '<button class="btn block" data-app="Analizar un vídeo de la galería">Analizar un vídeo de la galería</button>' +
+      '<button class="btn block" id="gg">Guía de biomecánica del pádel</button>' +
+      '<h2>Tu progreso</h2><p class="muted">Tu nota media por golpe y tus sesiones se guardan en el móvil, en la app.</p>';
+    $('gg').onclick = function () { guiaSel = null; go('guia'); };
+    app.onclick = function (e) { var b = e.target.closest('[data-app]'); if (b) appOnly(b.dataset.app); };
+  }
+
+  var guiaData = null;
+  function guia() {
+    var load = guiaData ? Promise.resolve(guiaData) : fetch('guia.json', { cache: 'no-cache' }).then(function (r) { return r.json(); }).then(function (d) { guiaData = d; return d; });
+    return load.then(function (d) {
+      function secs(list) { return list.map(function (x) { return '<h2 class="lime">' + esc(x.title) + '</h2><ul class="bul">' + x.items.map(function (i) { return '<li>' + esc(i) + '</li>'; }).join('') + '</ul>'; }).join(''); }
+      if (guiaSel && guiaSel.t === 's') {
+        var st = d.strokes[guiaSel.i];
+        app.innerHTML = '<h1>' + esc(st.title) + '</h1><p>' + esc(st.summary) + '</p>' + secs(st.sections) +
+          '<h2 class="lime">Qué mide la app</h2><ul class="bul">' + st.metrics.map(function (m) { return '<li>' + esc(m.label) + ': ' + esc(m.range) + '</li>'; }).join('') + '</ul>' +
+          '<p class="muted">Dónde poner el móvil: ' + esc(st.camera) + '</p><button class="btn prim block" data-app="Analizar mi ' + esc(st.title.toLowerCase()) + '">Analizar mi ' + esc(st.title.toLowerCase()) + '</button>';
+        app.onclick = function (e) { var b = e.target.closest('[data-app]'); if (b) appOnly(b.dataset.app); };
+        return;
+      }
+      if (guiaSel && guiaSel.t === 't') { var tp = d.topics[guiaSel.i]; app.innerHTML = '<h1>' + esc(tp.title) + '</h1>' + secs(tp.sections); return; }
+      app.innerHTML = '<h1>Biomecánica del pádel</h1><p class="muted">Cómo se mueve el cuerpo en cada golpe, qué mide la app y qué errores corregir.</p><h2>Golpes</h2>' +
+        d.strokes.map(function (x, i) { return '<button class="btn block" data-s="' + i + '">' + esc(x.title) + '</button>'; }).join('') + '<h2>Fundamentos</h2>' +
+        d.topics.map(function (x, i) { return '<button class="btn block" data-t="' + i + '">' + esc(x.title) + '</button>'; }).join('');
+      app.onclick = function (e) {
+        var b = e.target.closest('[data-s],[data-t]'); if (!b) return;
+        guiaSel = b.dataset.s != null ? { t: 's', i: +b.dataset.s } : { t: 't', i: +b.dataset.t }; go('guia');
+      };
+    });
+  }
+
+  // ------------------------------------------------------------ MULTIMEDIA
+  function multimedia() {
+    return Promise.all([
+      sb.from('partidos').select('*').order('fecha', { ascending: false }).limit(60).then(q).catch(function () { return []; }),
+      sb.from('videos').select('*').order('creado', { ascending: false }).limit(400).then(q).catch(function () { return []; })
+    ]).then(function (r) {
+      var by = {}, TIPO = { resumen: 'Resumen', repeticiones: 'Repeticiones', completo: 'Partido completo' };
+      r[1].forEach(function (v) { (by[v.partido_id] = by[v.partido_id] || []).push(v); });
+      var list = r[0].filter(function (p) { return by[p.id]; });
+      app.innerHTML = '<h1>Multimedia</h1><p class="muted">Graba, emite en directo y guarda tus partidos.</p>' +
+        '<button class="btn prim block" data-app="Grabar un partido">Grabar un partido</button>' +
+        '<button class="btn block" data-app="Cámara extra (otro ángulo)">Cámara extra (otro ángulo)</button>' +
+        '<button class="btn block" data-app="Ver un directo del club">Ver un directo del club</button>' +
+        '<h2>Partidos grabados</h2>' + (list.length ? list.map(function (p) {
+          return '<div class="card"><b>' + esc((p.equipo_a || '?') + ' vs ' + (p.equipo_b || '?')) + '</b><p class="muted">' + esc([p.resultado, p.club, p.pista].filter(Boolean).join(' · ')) +
+            (p.fecha ? ' · ' + fdt(p.fecha) : '') + '</p>' + by[p.id].map(function (v) {
+              var t = TIPO[v.tipo] || (v.tipo.indexOf('angulo') === 0 ? 'Ángulo ' + v.tipo.slice(7) : v.tipo);
+              return '<a class="chip' + (v.tipo === 'resumen' ? ' prim' : '') + '" href="' + esc(v.url) + '" target="_blank">▶ ' + esc(t) + '</a>';
+            }).join('') + '</div>';
+        }).join('') : '<p class="muted">Todavía no hay partidos subidos. Graba uno con la app y súbelo a la plataforma.</p>') +
+        '<h2>Plataforma</h2><p class="muted">Los vídeos subidos se pueden ver y descargar desde cualquier sitio.</p><a class="btn block" href="../">Abrir la plataforma de vídeos</a>' +
+        '<h2>Ajustes</h2><p class="muted">Calidad, autopausa, cortinillas, videoarbitraje, directo por wifi y subida de vídeos.</p>' +
+        '<button class="btn block" data-app="Ajustes de grabación y directo">Ajustes de grabación y directo</button>';
+      app.onclick = function (e) { var b = e.target.closest('[data-app]'); if (b) appOnly(b.dataset.app); };
+    });
+  }
+
+  // ------------------------------------------------------------ YO
+  function yo() {
+    if (!me) {
+      app.innerHTML = '<h1>Yo</h1><p class="muted">Entra con tu cuenta del club para ver tu perfil.</p><button class="btn prim block" id="yl">Entrar o crear cuenta</button>' + yoMas();
+      $('yl').onclick = function () { afterLogin = 'yo'; go('login'); };
+      bindMas(); return;
+    }
+    return sb.from('profiles').select('nombre,telefono,lado').eq('id', uid).single().then(q).then(function (p) {
+      app.innerHTML = '<h1>' + esc(p.nombre || 'Yo') + '</h1><label>Tu nombre</label><input id="yn" value="' + esc(p.nombre || '') + '">' +
+        '<label>Teléfono</label><input id="yt" type="tel" value="' + esc(p.telefono || '') + '">' +
+        '<label>Juegas en el lado de…</label><select id="ys"><option value="derecha">Drive</option><option value="reves">Revés</option><option value="indiferente">Los dos</option></select>' +
+        '<button class="btn prim block" id="ysave">Guardar mi perfil</button>' +
+        '<h2>Cuenta del club</h2><p>Has entrado como ' + esc(me.email || '') + '</p><button class="btn block" id="yniv">Mi nivel en el club</button><button class="btn block" id="yout">Cerrar sesión</button>' + yoMas();
+      $('ys').value = p.lado || 'indiferente';
+      $('ysave').onclick = function () {
+        sb.from('profiles').update({ nombre: val('yn').trim() || p.nombre, telefono: val('yt').trim() || null, lado: val('ys') }).eq('id', uid).then(q)
+          .then(function () { me.nombre = val('yn').trim() || p.nombre; toast('Perfil guardado'); go('yo'); }).catch(fail);
+      };
+      $('yniv').onclick = function () { go('nivel'); };
+      $('yout').onclick = function () { sb.auth.signOut().then(function () { me = null; uid = null; go('menu'); }); };
+      bindMas();
+    });
+  }
+  function yoMas() {
+    return '<h2>Más</h2><button class="btn block" id="inst" style="display:none">Añadir a la pantalla de inicio</button>' +
+      '<a class="btn block" href="' + APK + '">Descargar la app Android (para grabar y entrenar)</a><p class="muted">Padel Grabber web · siempre en su última versión</p>';
+  }
+  function bindMas() { if (installEv && $('inst')) { $('inst').style.display = 'block'; $('inst').onclick = function () { installEv.prompt(); installEv = null; $('inst').style.display = 'none'; }; } }
+
+  // ------------------------------------------------------------ jugadores
+  function playersFor(list) {
+    var ids = {};
+    list.forEach(function (r) { if (r.creada_por) ids[r.creada_por] = 1; (r.reserva_jugadores || []).forEach(function (s) { ids[s.user_id] = 1; }); });
+    var k = Object.keys(ids); if (!k.length) return Promise.resolve({});
+    return sb.from('jugadores').select('id,nombre,nivel').in('id', k).then(q).then(function (l) { var m = {}; l.forEach(function (p) { m[p.id] = p; }); return m; });
+  }
+
+  // ------------------------------------------------------------ tarjeta de reserva con 4 plazas
+  function card(r, P, upcoming) {
+    var seats = r.reserva_jugadores || [], plazas = r.plazas || 4, free = plazas - seats.length;
+    var abierta = r.tipo === 'abierta', creator = r.creada_por === uid;
+    var mineIn = seats.some(function (s) { return s.user_id === uid; });
+    var each = Number(r.precio) / plazas, op = P[r.creada_por];
+    var nc = r.nivel_creador != null ? r.nivel_creador : (op ? op.nivel : null);
+    var h = '<div class="card"><b style="font-size:18px">' + fday(r.inicio) + ' · ' + fhour(r.inicio) + '</b>' +
+      '<p class="muted">' + esc(r.pistas ? r.pistas.nombre : 'Pista') + ' · ' + (abierta ? 'partida abierta · ' + eur(each) + ' por plaza' : 'reserva privada') +
+      (r.estado === 'cancelada' ? ' · <span class="neg">cancelada</span>' : '') + '</p>';
+    if (op) h += '<p><b>Abre: ' + esc(op.nombre) + (nc != null ? ' · nivel ' + niv(nc) : '') + '</b></p>';
+    if (abierta && r.nivel_min != null) h += '<p class="lime">Pueden apuntarse niveles ' + niv(r.nivel_min) + ' – ' + niv(r.nivel_max) + '</p>';
+    h += '<p><b class="' + (free > 0 ? 'lime' : 'muted') + '">Plazas ' + seats.length + '/' + plazas + '</b></p>';
+    seats.forEach(function (s, i) {
+      var o = P[s.user_id];
+      var who = s.invitado ? esc(s.invitado) + ' <span class="muted">· acompañante de ' + esc(o ? o.nombre : 'jugador') + '</span>' : esc(o ? o.nombre : 'Jugador') + (o ? ' <span class="muted">(' + niv(o.nivel) + ')</span>' : '');
+      h += '<div class="seat">' + (i + 1) + '. ' + who + (upcoming && s.user_id === uid && s.invitado ? ' <button class="chip" data-a="quitar" data-s="' + s.id + '">Quitar</button>' : '') + '</div>';
+    });
+    for (var i = seats.length; i < plazas; i++) h += '<div class="seat muted">' + (i + 1) + '. ○ Libre</div>';
+    if (upcoming && r.estado !== 'cancelada') {
+      h += '<div style="margin-top:8px">';
+      var id = ' data-r="' + r.id + '"';
+      if (creator) {
+        if (free > 0) h += '<button class="chip prim" data-a="add"' + id + '>Añadir acompañante</button>';
+        h += '<button class="chip" data-a="mover"' + id + '>Cambiar</button><button class="chip" data-a="borrar"' + id + '>Borrar</button>';
+      } else if (mineIn) {
+        if (free > 0 && abierta) h += '<button class="chip prim" data-a="otro"' + id + '>Apuntar a otro</button>';
+        h += '<button class="chip" data-a="salir"' + id + '>Salirme</button>';
+      } else if (abierta && free > 0) h += '<button class="chip prim" data-a="unirme"' + id + '>Apuntarme</button>';
+      else if (free <= 0) h += '<span class="muted">Completa</span>';
+      h += '</div>';
+    }
+    return h + '</div>';
+  }
+
+  function bindCards(list, reload) {
+    app.onclick = function (e) {
+      var b = e.target.closest('[data-a]'); if (!b) return;
+      var a = b.dataset.a, r = list.find(function (x) { return x.id === b.dataset.r; });
+      var plazas = r ? (r.plazas || 4) : 4, free = r ? plazas - r.reserva_jugadores.length : 0, each = r ? Number(r.precio) / plazas : 0;
+      if (a === 'quitar') { if (confirm('¿Quitar este acompañante?')) rpc('quitar_plaza', { p_plaza: parseInt(b.dataset.s, 10) }).then(function () { toast('Plaza liberada'); reload(); }).catch(fail); }
+      if (a === 'unirme') join(r, free, each, false, false, reload);
+      if (a === 'otro') join(r, free, each, true, false, reload);
+      if (a === 'add') join(r, free, each, true, r.tipo !== 'abierta', reload);
+      if (a === 'salir') { if (confirm('¿Salirte de la partida? Se quitan tu plaza y las de tus acompañantes.')) rpc('salir_partida', { p_reserva: r.id }).then(function () { toast('Te has salido'); reload(); }).catch(fail); }
+      if (a === 'borrar') { if (confirm('¿Borrar la reserva? Si es con tiempo, se devuelve el dinero a todos.')) rpc('cancelar_reserva', { p_reserva: r.id }).then(function (m) { toast(m || 'Reserva cancelada'); reload(); }).catch(fail); }
+      if (a === 'mover') mover(r, reload);
+    };
+  }
+
+  function seatPicker(max, includesMe) {
+    var h = '<label>¿Cuántas plazas ocupas?</label><div class="row">';
+    for (var i = 1; i <= max; i++) h += opt('sp', i, i === 1 && includesMe ? 'Solo yo' : String(i), i === 1);
+    return h + '</div><div id="spn"' + (includesMe ? ' style="display:none"' : '') + '><label>Nombres de tus acompañantes (separados por comas)</label><input id="spi"></div>';
+  }
+  function bindSeat(includesMe) {
+    document.querySelectorAll('input[name="sp"]').forEach(function (x) {
+      x.onchange = function () { $('spn').style.display = (parseInt(radio('sp'), 10) > 1 || !includesMe) ? 'block' : 'none'; };
+    });
+  }
+  var PAGO = opt('pg', 'monedero', 'Pagar con mi monedero', true) + opt('pg', 'bono', 'Usar sesiones de mi bono', false) + opt('pg', 'recepcion', 'Pagar en recepción', false);
+
+  function join(r, free, each, alreadyIn, privada, reload) {
+    sheet('<h2>' + (alreadyIn ? 'Añadir plazas' : 'Apuntarme') + '</h2>' + seatPicker(free, !alreadyIn) +
+      (privada ? '' : '<p>Cada plaza cuesta <b>' + eur(each) + '</b></p>' + PAGO) +
+      '<button class="btn prim block" id="jok">Confirmar</button><button class="btn block" id="jx">Cancelar</button>');
+    bindSeat(!alreadyIn);
+    $('jx').onclick = close;
+    $('jok').onclick = function () {
+      rpc('unirse_partida', { p_reserva: r.id, p_pago: privada ? 'monedero' : radio('pg'), p_plazas: parseInt(radio('sp'), 10) || 1, p_invitados: names('spi') })
+        .then(function () { close(); toast('¡Apuntado!'); reload(); }).catch(fail);
+    };
+  }
+
+  function mover(r, reload) {
+    Promise.all([sb.from('pistas').select('id,nombre').eq('club_id', club.id).eq('activa', true).order('orden').then(q)]).then(function (x) {
+      var pistas = x[0], d0 = dayOf(new Date(r.inicio)), h0 = fhour(r.inicio);
+      sheet('<h2>Cambiar la reserva</h2><label>Día</label><input type="date" id="md" value="' + d0 + '" min="' + today() + '">' +
+        '<label>Pista</label><select id="mp">' + pistas.map(function (p) { return '<option value="' + p.id + '"' + (p.id === r.pista_id ? ' selected' : '') + '>' + esc(p.nombre) + '</option>'; }).join('') + '</select>' +
+        '<label>Hora</label><select id="mh"></select><p class="muted">Solo puedes cambiarla antes del plazo de cancelación del club (' + club.horas_cancelacion + ' h).</p>' +
+        '<button class="btn prim block" id="mok">Cambiar</button><button class="btn block" id="mx">Cancelar</button>');
+      function fill() { $('mh').innerHTML = slots(val('md')).map(function (s) { var h = fhour(s); return '<option' + (h === h0 ? ' selected' : '') + '>' + h + '</option>'; }).join(''); }
+      fill(); $('md').onchange = fill; $('mx').onclick = close;
+      $('mok').onclick = function () {
+        rpc('mover_reserva', { p_reserva: r.id, p_pista: val('mp'), p_inicio: new Date(val('md') + 'T' + val('mh')).toISOString() })
+          .then(function () { close(); toast('Reserva cambiada'); reload(); }).catch(fail);
+      };
+    }).catch(fail);
+  }
+
+  // ------------------------------------------------------------ partidas abiertas
+  function abiertas() {
+    return sb.from('reservas').select(RES).eq('club_id', club.id).eq('tipo', 'abierta').eq('estado', 'confirmada')
+      .gte('inicio', new Date().toISOString()).order('inicio').limit(60).then(q).then(function (list) {
+        return playersFor(list).then(function (P) {
+          app.innerHTML = '<h1>Partidas abiertas</h1><p class="muted">Tu nivel: ' + niv(me.nivel) + '. Puedes apuntarte a partidas abiertas por jugadores de nivel ±0,25 respecto al tuyo.</p>' +
+            (list.length ? list.map(function (r) { return card(r, P, true); }).join('') : '<p>Ahora mismo no hay partidas abiertas. Crea una desde «Reservar pista».</p>') +
+            '<button class="btn prim block" id="crear">Crear una partida</button>';
+          bindCards(list, abiertas);
+          $('crear').onclick = function () { go('reservar'); };
+        });
+      });
+  }
+
+  // ------------------------------------------------------------ reservar
+  function reservar() {
+    selDay = selDay || today();
+    var s = new Date(selDay + 'T00:00:00'), e = new Date(addDays(selDay, 1) + 'T00:00:00');
+    return Promise.all([
+      sb.from('pistas').select('id,nombre,cubierta').eq('club_id', club.id).eq('activa', true).order('orden').then(q),
+      sb.from('reservas').select(RES).eq('club_id', club.id).eq('estado', 'confirmada').lt('inicio', e.toISOString()).gt('fin', s.toISOString()).then(q)
+    ]).then(function (r) {
+      var pistas = r[0], res = r[1], now = Date.now(), dur = club.duracion_min;
+      var h = '<h1>Reservar pista</h1><p class="muted">' + esc(club.nombre) + ' · turnos de ' + dur + ' min · tu nivel ' + niv(me.nivel) + '</p><div class="scroll">';
+      for (var i = 0; i < 14; i++) { var d = addDays(today(), i); h += '<button class="chip' + (d === selDay ? ' prim' : '') + '" data-day="' + d + '">' + (i === 0 ? 'Hoy' : i === 1 ? 'Mañana' : fshort(d)) + '</button>'; }
+      h += '</div><h2>' + fday(selDay + 'T12:00:00') + '</h2>';
+      if (!pistas.length) h += '<p>El club todavía no tiene pistas.</p>';
+      pistas.forEach(function (p) {
+        h += '<div class="card"><b>' + esc(p.nombre) + (p.cubierta ? ' · cubierta' : '') + '</b><div class="scroll" style="margin-top:8px">';
+        slots(selDay).forEach(function (st) {
+          var en = new Date(st.getTime() + dur * 60000);
+          var b = res.find(function (x) { return x.pista_id === p.id && new Date(x.inicio) < en && new Date(x.fin) > st; });
+          var hh = fhour(st);
+          if (st.getTime() < now) h += '<span class="chip off">' + hh + '</span>';
+          else if (!b) h += '<button class="chip prim" data-new="' + p.id + '" data-t="' + st.toISOString() + '" data-n="' + esc(p.nombre) + '">' + hh + '</button>';
+          else {
+            var free = (b.plazas || 4) - b.reserva_jugadores.length, mine = b.reserva_jugadores.some(function (x) { return x.user_id === uid; });
+            var lab = b.tipo === 'bloqueo' ? hh + ' · club' : free > 0 ? hh + ' · ' + free + ' libre' + (free > 1 ? 's' : '') : hh + ' · completa';
+            var cls = mine ? 'mine' : (b.tipo === 'abierta' && free > 0) ? 'open' : 'full';
+            h += '<button class="chip ' + cls + '"' + (b.tipo === 'bloqueo' ? '' : ' data-see="' + b.id + '"') + '>' + lab + '</button>';
+          }
+        });
+        h += '</div></div>';
+      });
+      h += '<p class="muted">Verde: libre · Morado: partida abierta con huecos · Amarillo: estás apuntado. Toca para reservar o apuntarte.</p><div id="det"></div>';
+      app.innerHTML = h;
+      app.onclick = function (ev) {
+        var d = ev.target.closest('[data-day]'); if (d) { selDay = d.dataset.day; go('reservar'); return; }
+        var n = ev.target.closest('[data-new]'); if (n) { askReserve(n.dataset.new, n.dataset.n, n.dataset.t); return; }
+        var see = ev.target.closest('[data-see]');
+        if (see) {
+          var b = res.find(function (x) { return x.id === see.dataset.see; });
+          playersFor([b]).then(function (P) {
+            $('det').innerHTML = '<h2>Reserva</h2>' + card(b, P, true);
+            var ac = $('det'); ac.scrollIntoView({ behavior: 'smooth' });
+            var prev = app.onclick;
+            ac.onclick = function (e2) { e2.stopPropagation(); bindCards([b], reservar); app.onclick(e2); app.onclick = prev; };
+          });
+        }
+      };
+    });
+  }
+
+  function askReserve(pista, nombre, iso) {
+    rpc('precio_para', { p_pista: pista, p_inicio: iso }).then(function (pr) {
+      pr = pr || {};
+      sheet('<h2>Reservar</h2><p>' + esc(nombre) + ' · ' + fday(iso) + ' a las ' + fhour(iso) + '</p>' +
+        '<p class="muted">Pista entera: ' + eur(pr.pista) + ' · por plaza: ' + eur(pr.por_jugador) + (pr.socio ? ' · precio de socio' : '') + '</p>' +
+        opt('tp', 'abierta', 'Partida abierta: pago mis plazas y el resto se apunta', true) + opt('tp', 'privada', 'Reserva privada: pago la pista entera', false) +
+        '<p class="muted">Partida abierta: se podrán apuntar jugadores de nivel ' + niv(Math.max(0, me.nivel - 0.25)) + ' a ' + niv(Math.min(7, me.nivel + 0.25)) + ' (el tuyo ± 0,25).</p>' +
+        seatPicker(4, true) + PAGO +
+        '<button class="btn prim block" id="rok">Reservar</button><button class="btn block" id="rx">Cancelar</button>');
+      bindSeat(true);
+      $('rx').onclick = close;
+      $('rok').onclick = function () {
+        var n = parseInt(radio('sp'), 10) || 1;
+        rpc('reservar', { p_pista: pista, p_inicio: iso, p_tipo: radio('tp'), p_pago: radio('pg'), p_plazas: n, p_invitados: names('spi') })
+          .then(function () { close(); toast(n < 4 ? '¡Reservado! Quedan ' + (4 - n) + ' plazas libres.' : '¡Reservado con las 4 plazas!'); go('reservar'); }).catch(fail);
+      };
+    }).catch(fail);
+  }
+
+  // ------------------------------------------------------------ mis partidas
+  function misPartidas() {
+    return sb.from('reserva_jugadores').select('reserva_id').eq('user_id', uid).then(q).then(function (rows) {
+      var ids = rows.map(function (x) { return x.reserva_id; }).filter(function (x, i, a) { return a.indexOf(x) === i; });
+      if (!ids.length) return [[], {}];
+      return sb.from('reservas').select(RES).in('id', ids).eq('estado', 'confirmada').order('inicio').then(q).then(function (l) { return playersFor(l).then(function (P) { return [l, P]; }); });
+    }).then(function (x) {
+      var list = x[0], P = x[1], now = new Date().toISOString();
+      var next = list.filter(function (r) { return r.fin > now; }), past = list.filter(function (r) { return r.fin <= now; }).reverse().slice(0, 40);
+      app.innerHTML = '<h1>Mis partidas</h1><h2>Próximas</h2>' + (next.length ? next.map(function (r) { return card(r, P, true); }).join('') : '<p>No tienes partidas próximas.</p>') +
+        '<div class="row"><button class="btn prim" data-go="reservar">Reservar pista</button><button class="btn" data-go="abiertas">Partidas abiertas</button></div>' +
+        '<h2>Partidos anteriores</h2>' + (past.length ? past.map(function (r) { return card(r, P, false); }).join('') : '<p class="muted">Todavía no has jugado ninguna.</p>');
+      bindCards(list, misPartidas);
+      var bc = app.onclick;
+      app.onclick = function (e) { var g = e.target.closest('[data-go]'); if (g) { go(g.dataset.go); return; } bc(e); };
+    });
+  }
+
+  // ------------------------------------------------------------ mensajes
+  function mensajes() {
+    return Promise.all([
+      sb.from('mensajes').select('id,de,de_nombre,para,a_todos,asunto,texto,creado').order('creado', { ascending: false }).limit(100).then(q),
+      sb.from('mensajes_leidos').select('mensaje_id').eq('user_id', uid).then(q),
+      sb.from('jugadores').select('id,nombre,nivel').eq('club_id', club.id).order('nombre').then(q)
+    ]).then(function (r) {
+      var msgs = r[0], read = {}, players = r[2].filter(function (p) { return p.id !== uid; }), N = {};
+      r[1].forEach(function (x) { read[x.mensaje_id] = 1; });
+      players.forEach(function (p) { N[p.id] = p.nombre; });
+      app.innerHTML = '<h1>Mensajes</h1><div class="row"><button class="btn prim" id="wc">Escribir al club</button><button class="btn" id="wj">Escribir a un jugador</button></div>' +
+        (msgs.length ? '' : '<p class="muted">No tienes mensajes.</p>') + msgs.map(function (m) {
+          var mine = m.de === uid, un = !mine && !read[m.id];
+          var who = mine && m.para ? 'Tú → ' + (N[m.para] || 'jugador') : mine ? 'Tú → club' : m.a_todos ? 'Club · a todos' : (m.de_nombre || 'Club');
+          return '<div class="card" data-m="' + m.id + '"><b class="' + (un ? 'unread' : '') + '">' + (un ? '● ' : '') + esc(m.asunto || '(sin asunto)') + '</b>' +
+            '<p class="muted">' + esc(who) + ' · ' + fdt(m.creado) + '</p><p>' + esc(m.texto.length > 140 ? m.texto.slice(0, 140) + '…' : m.texto) + '</p></div>';
+        }).join('');
+      $('wc').onclick = function () { compose(null, 'el club', ''); };
+      $('wj').onclick = function () { pickPlayer(players, function (p) { compose(p.id, p.nombre, ''); }); };
+      app.onclick = function (e) {
+        var c = e.target.closest('[data-m]'); if (!c) return;
+        var m = msgs.find(function (x) { return x.id === c.dataset.m; }), fromPlayer = !!N[m.de];
+        sheet('<h2>' + esc(m.asunto || 'Mensaje') + '</h2><p class="muted">' + esc(m.de_nombre || '') + ' · ' + fdt(m.creado) + '</p><p style="white-space:pre-wrap">' + esc(m.texto) + '</p>' +
+          (m.de !== uid ? '<button class="btn prim block" id="rp">Responder</button>' : '') + '<button class="btn block" id="cx">Cerrar</button>');
+        $('cx').onclick = close;
+        if ($('rp')) $('rp').onclick = function () { compose(fromPlayer ? m.de : null, fromPlayer ? N[m.de] : 'el club', 'Re: ' + (m.asunto || '')); };
+        if (m.de !== uid && !read[m.id]) sb.from('mensajes_leidos').insert({ mensaje_id: m.id, user_id: uid }).then(function () { read[m.id] = 1; c.querySelector('b').className = ''; c.querySelector('b').textContent = m.asunto || '(sin asunto)'; });
+      };
+    });
+  }
+  function compose(to, toName, subject) {
+    sheet('<h2>Mensaje para ' + esc(toName) + '</h2><label>Asunto</label><input id="ca" value="' + esc(subject) + '"><label>Mensaje</label><textarea id="ct"></textarea>' +
+      '<button class="btn prim block" id="cs">Enviar</button><button class="btn block" id="cx">Cancelar</button>');
+    $('cx').onclick = close;
+    $('cs').onclick = function () {
+      rpc('enviar_mensaje', { p_asunto: val('ca'), p_texto: val('ct'), p_para: to, p_a_todos: false }).then(function () { close(); toast('Mensaje enviado'); if (view === 'mensajes') go('mensajes'); }).catch(fail);
+    };
+  }
+  function pickPlayer(players, cb) {
+    sheet('<h2>¿A quién?</h2><input id="pq" placeholder="Buscar por nombre"><div id="pl"></div><button class="btn block" id="px">Cancelar</button>');
+    function draw() {
+      var f = val('pq').toLowerCase();
+      $('pl').innerHTML = players.filter(function (p) { return !f || p.nombre.toLowerCase().indexOf(f) >= 0; }).slice(0, 60)
+        .map(function (p) { return '<div class="mov" data-p="' + p.id + '" style="cursor:pointer"><span>' + esc(p.nombre) + '</span><span class="muted">nivel ' + niv(p.nivel) + '</span></div>'; }).join('');
+    }
+    draw(); $('pq').oninput = draw; $('px').onclick = close;
+    $('pl').onclick = function (e) { var d = e.target.closest('[data-p]'); if (d) cb(players.find(function (p) { return p.id === d.dataset.p; })); };
+  }
+
+  // ------------------------------------------------------------ saldo y bonos
+  function saldo() {
+    return Promise.all([
+      sb.from('monederos').select('saldo').eq('user_id', uid).maybeSingle().then(q),
+      sb.from('movimientos').select('importe,tipo,concepto,creado').eq('user_id', uid).order('creado', { ascending: false }).limit(60).then(q),
+      sb.from('bonos_usuario').select('nombre,sesiones,restantes,caduca').eq('user_id', uid).order('caduca', { ascending: false }).then(q),
+      sb.from('cuotas_usuario').select('nombre,desde,hasta').eq('user_id', uid).order('hasta', { ascending: false }).limit(12).then(q),
+      sb.from('bonos').select('id,nombre,sesiones,precio,validez_dias').eq('club_id', club.id).eq('activo', true).order('precio').then(q),
+      sb.from('cuotas').select('id,nombre,importe,meses').eq('club_id', club.id).eq('activo', true).order('meses').then(q)
+    ]).then(function (r) {
+      var s = r[0] ? Number(r[0].saldo) : 0, t = today();
+      var activos = r[2].filter(function (b) { return b.restantes > 0 && b.caduca >= t; }), cuota = r[3].find(function (c) { return c.hasta >= t; });
+      app.innerHTML = '<h1>Saldo y bonos</h1><div class="card"><div class="muted">Tu saldo</div><div class="big ' + (s < 0 ? 'neg' : 'lime') + '">' + eur(s) + '</div>' +
+        '<p class="muted">Para recargar, paga en recepción y te lo cargan al momento.</p><button class="chip prim" data-card="Recarga de monedero">Recargar con tarjeta</button>' +
+        '<p class="demo">El pago con tarjeta es de ejemplo: aún no hay pasarela.</p></div>' +
+        '<h2>Mis bonos</h2>' + (activos.length ? activos.map(function (b) { return '<div class="card"><b>' + esc(b.nombre) + '</b><p class="lime">Te quedan ' + b.restantes + ' de ' + b.sesiones + ' · caduca el ' + b.caduca + '</p></div>'; }).join('') : '<p class="muted">No tienes bonos activos.</p>') +
+        '<h2>Mi cuota de socio</h2>' + (cuota ? '<div class="card"><b class="lime">Socio · ' + esc(cuota.nombre) + '</b><p>Pagada hasta el ' + cuota.hasta + '</p></div>' : '<p class="muted">No eres socio ahora mismo. Los socios pagan menos por pista.</p>') +
+        (r[4].length ? '<h2>Comprar un bono</h2>' : '') + r[4].map(function (b) {
+          return '<div class="card"><b>' + esc(b.nombre) + ' · ' + eur(b.precio) + '</b><p class="muted">' + b.sesiones + ' sesiones · válido ' + b.validez_dias + ' días</p>' +
+            '<button class="chip prim" data-buy="comprar_bono" data-k="p_bono" data-id="' + b.id + '" data-n="' + esc(b.nombre) + '">Comprar con mi saldo</button>' +
+            '<button class="chip" data-card="' + esc(b.nombre) + '" data-imp="' + b.precio + '">Con tarjeta</button></div>';
+        }).join('') +
+        (r[5].length ? '<h2>Hacerte socio</h2>' : '') + r[5].map(function (c) {
+          return '<div class="card"><b>' + esc(c.nombre) + ' · ' + eur(c.importe) + '</b><p class="muted">' + c.meses + (c.meses === 1 ? ' mes' : ' meses') + '</p>' +
+            '<button class="chip prim" data-buy="pagar_cuota" data-k="p_cuota" data-id="' + c.id + '" data-n="' + esc(c.nombre) + '">Pagar con mi saldo</button>' +
+            '<button class="chip" data-card="' + esc(c.nombre) + '" data-imp="' + c.importe + '">Con tarjeta</button></div>';
+        }).join('') +
+        '<h2>Movimientos</h2>' + (r[1].length ? '<div class="card">' + r[1].map(function (m) {
+          return '<div class="mov"><span>' + esc(m.concepto || m.tipo) + '<br><span class="muted">' + fdt(m.creado) + '</span></span><b class="' + (m.importe >= 0 ? 'lime' : '') + '">' + (m.importe > 0 ? '+' : '') + eur(m.importe) + '</b></div>';
+        }).join('') + '</div>' : '<p class="muted">Todavía no hay movimientos.</p>');
+      app.onclick = function (e) {
+        var b = e.target.closest('[data-buy]');
+        if (b) { if (confirm(b.dataset.n + ': se cobrará de tu monedero.')) { var p = {}; p[b.dataset.k] = b.dataset.id; rpc(b.dataset.buy, p).then(function () { toast('¡Hecho!'); go('saldo'); }).catch(fail); } return; }
+        var c = e.target.closest('[data-card]'); if (c) demoPago(c.dataset.card, c.dataset.imp);
+      };
+    });
+  }
+  function demoPago(concepto, importe) {
+    sheet('<h2>Pagar</h2><p class="demo">MODO EJEMPLO · aún no hay pasarela de pago, no se cobra nada</p><p>' + esc(concepto) + '</p>' +
+      '<label>Importe</label><input id="di" type="number" step="0.01" value="' + (importe || 20) + '"' + (importe ? ' disabled' : '') + '>' +
+      opt('dm', 'Tarjeta', 'Tarjeta', true) + opt('dm', 'Bizum', 'Bizum', false) + opt('dm', 'Google Pay', 'Google Pay / Apple Pay', false) +
+      '<label>Número de tarjeta (ejemplo)</label><input value="4242 4242 4242 4242"><div class="row"><input value="12/29" style="width:45%"><input value="123" style="width:45%"></div>' +
+      '<button class="btn prim block" id="dok">Pagar (ejemplo)</button><button class="btn block" id="dx">Cancelar</button>');
+    $('dx').onclick = close;
+    $('dok').onclick = function () {
+      this.textContent = 'Procesando…'; this.disabled = true;
+      setTimeout(function () {
+        sheet('<h2>✓ Pago de ejemplo aprobado</h2><p>' + eur(val('di') || importe) + ' con ' + esc(radio('dm') || 'tarjeta') + '.</p><p class="muted">Es solo una demostración: no se ha cobrado nada ni ha cambiado tu saldo. Cuando el club active la pasarela, aquí se pagará de verdad.</p><button class="btn prim block" id="dv">Vale</button>');
+        $('dv').onclick = close;
+      }, 1400);
+    };
+  }
+
+  // ------------------------------------------------------------ nivel
+  function nivel() {
+    return sb.from('niveles_historial').select('nivel,motivo,creado').eq('user_id', uid).order('creado', { ascending: false }).limit(30).then(q).then(function (h) {
+      var E = [[1, 'Iniciación'], [2, 'Iniciación avanzada'], [3, 'Intermedio'], [4, 'Intermedio alto'], [5, 'Avanzado'], [6, 'Competición'], [7, 'Profesional']];
+      app.innerHTML = '<h1>Mi nivel</h1><div class="card"><div class="muted">Nivel actual</div><div class="big lime">' + niv(me.nivel) + '</div></div>' +
+        '<p class="muted">El club revisa tu nivel según tus partidos. Las partidas abiertas se ajustan a tu nivel (± 0,25 del nivel de quien la abre).</p><h2>Escala</h2>' +
+        E.map(function (x) { return '<p class="' + (me.nivel >= x[0] && me.nivel < x[0] + 1 ? 'lime' : 'muted') + '">' + x[0] + ' · ' + x[1] + '</p>'; }).join('') +
+        (h.length ? '<h2>Cambios</h2>' + h.map(function (x) { return '<div class="mov"><span>' + fdt(x.creado) + ' · ' + esc(x.motivo || '') + '</span><b>' + niv(x.nivel) + '</b></div>'; }).join('') : '');
+    });
+  }
+
+  // ------------------------------------------------------------ noticias y promociones
+  function noticias() {
+    var t = today();
+    return Promise.all([
+      sb.from('noticias').select('titulo,texto,imagen_url,creado').eq('publicada', true).order('creado', { ascending: false }).limit(50).then(q),
+      sb.from('promociones').select('titulo,texto,codigo,desde,hasta').eq('activa', true).order('creado', { ascending: false }).then(q)
+    ]).then(function (r) {
+      var promos = r[1].filter(function (p) { return (!p.desde || p.desde <= t) && (!p.hasta || p.hasta >= t); });
+      app.innerHTML = '<h1>Noticias del club</h1>' + (r[0].length ? r[0].map(function (n) {
+        return '<div class="card"><b style="font-size:18px">' + esc(n.titulo) + '</b><p class="muted">' + fdt(n.creado) + '</p>' +
+          (n.imagen_url ? '<img src="' + esc(n.imagen_url) + '" alt="" style="width:100%;border-radius:12px;margin:6px 0">' : '') + '<p style="white-space:pre-wrap">' + esc(n.texto) + '</p></div>';
+      }).join('') : '<p class="muted">No hay noticias.</p>') +
+        '<h2>Promociones</h2>' + (promos.length ? promos.map(function (p) {
+          return '<div class="card"><b class="lime">' + esc(p.titulo) + '</b><p>' + esc(p.texto) + '</p>' + (p.codigo ? '<p>Código: <span class="pill">' + esc(p.codigo) + '</span></p>' : '') +
+            (p.hasta ? '<p class="muted">Hasta el ' + p.hasta + '</p>' : '') + '</div>';
+        }).join('') : '<p class="muted">No hay promociones ahora mismo.</p>');
+    });
+  }
+
+  // ------------------------------------------------------------ instalar como app
+  var installEv = null;
+  window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); installEv = e; if ($('inst')) { $('inst').style.display = 'block'; $('inst').onclick = function () { installEv.prompt(); installEv = null; $('inst').style.display = 'none'; }; } });
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () {});
+
+  sb.auth.getSession().then(function (r) { if (r.data && r.data.session) start(); else go(hashView()); });
+})();
+</script>
+</body>
+</html>

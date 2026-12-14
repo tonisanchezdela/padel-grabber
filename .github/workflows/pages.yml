@@ -1,9 +1,9 @@
-name: Publicar la web de vídeos
+name: Publicar la web (app, MASTER y vídeos)
 
 on:
   push:
     branches: [ main ]
-    paths: [ 'docs/**' ]
+    paths: [ 'docs/**', 'tools/**', 'app/src/main/java/com/padelgrabber/training/Biomechanics.kt', '.github/workflows/pages.yml' ]
   workflow_dispatch:
 
 permissions:
@@ -23,9 +23,17 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - name: Guía de biomecánica para la web (sale del código de la app)
+        run: python3 tools/guia_web.py
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
           path: docs
       - id: deployment
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+      - name: Reintentar la publicación si GitHub ha fallado
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 20
+      - if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v4
