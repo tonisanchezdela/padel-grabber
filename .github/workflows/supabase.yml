@@ -30,7 +30,16 @@ jobs:
               len(pw), "[" in pw or "]" in pw, " " in pw, any(not c.isalnum() for c in pw)))
           print("  espacios o saltos al principio/fin de la línea:", d != os.environ["DB"])
           PY
+          export DB="$(python3 -c "
+          import os, urllib.parse as u
+          d = os.environ['DB'].strip()
+          r = u.urlsplit(d)
+          pw = u.unquote(r.password or '')
+          host = r.hostname + (':' + str(r.port) if r.port else '')
+          print(u.urlunsplit((r.scheme, u.quote(r.username, safe='.') + ':' + u.quote(pw, safe='') + '@' + host, r.path, r.query, r.fragment)))
+          ")"
+          echo "::add-mask::$DB"
           sudo apt-get install -y -qq postgresql-client >/dev/null
-          psql "$(echo "$DB" | tr -d '[:space:]')" -v ON_ERROR_STOP=1 -q -f supabase/setup.sql
-          psql "$(echo "$DB" | tr -d '[:space:]')" -v ON_ERROR_STOP=1 -q -f supabase/club.sql
+          psql "$DB" -v ON_ERROR_STOP=1 -q -f supabase/setup.sql
+          psql "$DB" -v ON_ERROR_STOP=1 -q -f supabase/club.sql
           echo "Base de datos actualizada"
