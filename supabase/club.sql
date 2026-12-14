@@ -1015,3 +1015,6 @@ grant execute on function public.editar_reserva(uuid, text, numeric, numeric, te
 grant execute on function public.apuntar_jugador(uuid, uuid, text, text) to authenticated;
 grant execute on function public.enviar_mensaje(text, text, uuid, boolean) to authenticated;
 grant execute on function public.resumen_economico(date, date) to authenticated;
+
+-- Que la API vea al momento las funciones nuevas
+notify pgrst, 'reload schema';

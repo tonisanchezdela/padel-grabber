@@ -198,7 +198,12 @@
     var f = { inicio: inicio, reservas: reservas, partidas: partidas, abiertas: abiertas, socios: socios, economia: economia,
       mensajes: mensajes, correos: correos, multimedia: multimedia, noticias: noticias, promos: promos, catalogo: catalogo,
       pagos: pagos, club: clubData, ficha: function () { return ficha(fichaId); } }[t];
-    Promise.resolve().then(f).catch(function (e) { app.innerHTML = '<p class="neg">' + esc(e.message || e) + '</p>'; });
+    Promise.resolve().then(f).catch(function (e) {
+      var m = (e && e.message) || String(e);
+      if (/Could not find the function|schema cache|does not exist/i.test(m))
+        m = 'Falta actualizar la base de datos: ejecuta el último supabase/club.sql en Supabase › SQL Editor. (' + m + ')';
+      app.innerHTML = '<p class="neg">' + esc(m) + '</p>';
+    });
   }
 
   // ---------------------------------------------------------------- jugadores (caché)
