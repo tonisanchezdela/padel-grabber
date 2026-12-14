@@ -42,4 +42,6 @@ jobs:
           sudo apt-get install -y -qq postgresql-client >/dev/null
           psql "$DB" -v ON_ERROR_STOP=1 -q -f supabase/setup.sql
           psql "$DB" -v ON_ERROR_STOP=1 -q -f supabase/club.sql
+          echo "Extensiones activas: $(psql "$DB" -tAc "select string_agg(extname, ', ') from pg_extension where extname in ('pg_cron', 'pg_net')")"
+          echo "Tareas programadas: $(psql "$DB" -tAc "select string_agg(jobname, ', ') from cron.job" 2>/dev/null || echo 'ninguna')"
           echo "Base de datos actualizada"
