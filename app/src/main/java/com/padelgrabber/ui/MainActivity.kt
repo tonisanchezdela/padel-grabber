@@ -114,6 +114,7 @@ class MainActivity : ComponentActivity() {
 
         val logo = LogoView(this)
         logo.setOnClickListener { showTab(HOME) }
+        logo.setOnLongClickListener { com.padelgrabber.util.Autoria.mostrar(this); true }
         root.addView(logo, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
 
         // Barra para volver al menú general

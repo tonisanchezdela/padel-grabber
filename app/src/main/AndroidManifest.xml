@@ -29,6 +29,8 @@
         android:supportsRtl="true"
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="true">
+        <!-- Desarrollada exclusivamente por Antonio Sanchez. Todos los derechos reservados. -->
+        <meta-data android:name="padelgrabber.autor" android:value="Antonio Sanchez · b337b22f2eb9e7fc" />
 
         <activity
             android:name=".ui.MainActivity"
