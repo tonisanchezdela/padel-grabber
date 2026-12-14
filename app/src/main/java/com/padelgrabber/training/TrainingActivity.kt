@@ -1,7 +1,8 @@
 package com.padelgrabber.training
 
+import android.app.Activity
 import android.content.Intent
-import android.os.Bundle
+import android.widget.LinearLayout
 import androidx.activity.ComponentActivity
 import com.padelgrabber.util.Ui
 import com.padelgrabber.util.button
@@ -13,28 +14,27 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Menú de entrenamiento: análisis en directo, análisis de vídeo, guía y progreso. */
-class TrainingActivity : ComponentActivity() {
+/** Contenido de la sección ENTRENAMIENTOS (lo usan el menú principal y esta pantalla). */
+object TrainingSection {
 
-    override fun onResume() {
-        super.onResume()
-        val sessions = TrainingStore.list(this)
+    fun fill(act: Activity, col: LinearLayout, showTitle: Boolean = true) {
+        val sessions = TrainingStore.list(act)
         val fmt = SimpleDateFormat("d MMM · HH:mm", Locale("es", "ES"))
-        screen {
-            title("Entrenamiento")
+        with(col) {
+            if (showTitle) title("Entrenamientos")
             label("Analiza la biomecánica de tus golpes con la cámara del móvil.")
             label("Juegas con la mano…")
-            choice(listOf("Derecha (diestro)", "Izquierda (zurdo)"), if (TrainingStore.rightHanded(context)) 0 else 1) {
-                TrainingStore.setRightHanded(context, it == 0)
+            choice(listOf("Derecha (diestro)", "Izquierda (zurdo)"), if (TrainingStore.rightHanded(act)) 0 else 1) {
+                TrainingStore.setRightHanded(act, it == 0)
             }
             button("Analizar golpes en directo", primary = true) {
-                startActivity(Intent(this@TrainingActivity, LiveTrainingActivity::class.java))
+                act.startActivity(Intent(act, LiveTrainingActivity::class.java))
             }
             button("Analizar un vídeo de la galería") {
-                startActivity(Intent(this@TrainingActivity, VideoAnalysisActivity::class.java))
+                act.startActivity(Intent(act, VideoAnalysisActivity::class.java))
             }
             button("Guía de biomecánica del pádel") {
-                startActivity(Intent(this@TrainingActivity, GuideActivity::class.java))
+                act.startActivity(Intent(act, GuideActivity::class.java))
             }
 
             title("Tu progreso", 20f)
@@ -52,8 +52,10 @@ class TrainingActivity : ComponentActivity() {
                 title("Sesiones", 18f)
                 for (ses in sessions.take(12)) {
                     val avg = ses.strokes.map { it.optInt("score") }.average().toInt()
-                    label("${fmt.format(Date(ses.start))} · ${if (ses.source == "video") "vídeo" else "directo"} · " +
-                        "${ses.strokes.size} golpes · media $avg/100", 14f, Ui.GREY)
+                    label(
+                        "${fmt.format(Date(ses.start))} · ${if (ses.source == "video") "vídeo" else "directo"} · " +
+                            "${ses.strokes.size} golpes · media $avg/100", 14f, Ui.GREY
+                    )
                 }
             }
             label(
@@ -61,5 +63,12 @@ class TrainingActivity : ComponentActivity() {
                     "Úsalos como guía junto a tu entrenador.", 12f, Ui.GREY
             )
         }
+    }
+}
+
+class TrainingActivity : ComponentActivity() {
+    override fun onResume() {
+        super.onResume()
+        screen { TrainingSection.fill(this@TrainingActivity, this) }
     }
 }

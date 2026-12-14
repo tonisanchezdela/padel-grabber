@@ -118,6 +118,25 @@ class Prefs(ctx: Context) {
             return d
         }
 
+    // ---------- Perfil del jugador (sección YO) ----------
+    var playerName: String
+        get() = sp.getString("player_name", "") ?: ""
+        set(v) = sp.edit().putString("player_name", v.trim()).apply()
+
+    /** 0 = drive (derecha), 1 = revés (izquierda), 2 = indiferente */
+    var playerSide: Int
+        get() = sp.getInt("player_side", 2)
+        set(v) = sp.edit().putInt("player_side", v).apply()
+
+    /** 0 iniciación, 1 intermedio, 2 avanzado, 3 competición */
+    var playerLevel: Int
+        get() = sp.getInt("player_level", 1)
+        set(v) = sp.edit().putInt("player_level", v).apply()
+
+    var mainTab: Int
+        get() = sp.getInt("main_tab", 0)
+        set(v) = sp.edit().putInt("main_tab", v).apply()
+
     /** Esquinas de la pista en la imagen (8 números de 0 a 1) o "" si no se ha marcado. */
     var courtCorners: String
         get() = sp.getString("court_corners", "") ?: ""

@@ -3,21 +3,41 @@ package com.padelgrabber.ui
 import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
+import android.graphics.PorterDuff
 import android.net.Uri
 import android.os.Bundle
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.core.content.FileProvider
+import com.padelgrabber.R
 import com.padelgrabber.camera.CameraModeActivity
+import com.padelgrabber.match.Match
+import com.padelgrabber.match.MatchStore
 import com.padelgrabber.overlay.OverlayRenderer
-import com.padelgrabber.training.TrainingActivity
+import com.padelgrabber.training.ResultCard
+import com.padelgrabber.training.TrainingSection
+import com.padelgrabber.training.TrainingStore
 import com.padelgrabber.util.Prefs
 import com.padelgrabber.util.Ui
 import com.padelgrabber.util.button
+import com.padelgrabber.util.choice
 import com.padelgrabber.util.dp
+import com.padelgrabber.util.input
 import com.padelgrabber.util.label
-import com.padelgrabber.util.screen
+import com.padelgrabber.util.lp
+import com.padelgrabber.util.page
+import com.padelgrabber.util.title
 import com.padelgrabber.viewer.ViewerActivity
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** Dibuja el logo de la marca. */
 class LogoView(ctx: Context) : View(ctx) {
@@ -29,40 +49,285 @@ class LogoView(ctx: Context) : View(ctx) {
     }
 }
 
+/**
+ * Menú principal con las cuatro secciones de la app:
+ * PARTIDAS · ENTRENAMIENTOS · MULTIMEDIA · YO
+ */
 class MainActivity : ComponentActivity() {
+
+    private class Tab(val title: String, val icon: Int)
+
+    private val tabs = listOf(
+        Tab("PARTIDAS", R.drawable.ic_tab_partidas),
+        Tab("ENTRENAMIENTOS", R.drawable.ic_tab_entrenos),
+        Tab("MULTIMEDIA", R.drawable.ic_tab_multimedia),
+        Tab("YO", R.drawable.ic_tab_yo)
+    )
+
+    private lateinit var prefs: Prefs
+    private lateinit var content: FrameLayout
+    private val tabViews = ArrayList<LinearLayout>()
+    private var current = 0
+    private var mediaFilter = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        prefs = Prefs(this)
+        current = prefs.mainTab.coerceIn(0, tabs.size - 1)
+        buildShell()
     }
 
     override fun onResume() {
         super.onResume()
-        build()
+        showTab(current)
     }
 
-    private fun build() {
-        val prefs = Prefs(this)
-        screen {
-            addView(LogoView(context), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, context.dp(90)))
-            label("Graba, emite y resume tus partidas con el móvil.", 16f, Ui.GREY)
-            button("Grabar un partido", primary = true) { startActivity(Intent(this@MainActivity, SetupActivity::class.java)) }
-            button("Cámara extra (otro ángulo)") { startActivity(Intent(this@MainActivity, CameraModeActivity::class.java)) }
-            button("Ver un directo del club") { startActivity(Intent(this@MainActivity, ViewerActivity::class.java)) }
-            button("Entrenamiento y biomecánica") { startActivity(Intent(this@MainActivity, TrainingActivity::class.java)) }
-            button("Mis partidos") { startActivity(Intent(this@MainActivity, MatchesActivity::class.java)) }
-            if (prefs.webUrl.startsWith("http")) {
-                button("Plataforma de vídeos") {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(prefs.webUrl)))
-                }
-            }
-            button("Ajustes") { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) }
-            if (!prefs.uploadConfigured) {
-                label("Para subir los vídeos a la plataforma, configura Supabase en Ajustes.", 13f, Ui.GREY)
-            }
-            val version = try {
-                packageManager.getPackageInfo(packageName, 0).versionName
-            } catch (e: Exception) { "" }
-            label("Padel Grabber $version", 12f, Ui.GREY)
+    // ------------------------------------------------------------------ Estructura
+
+    private fun buildShell() {
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setBackgroundColor(Ui.NAVY)
+        root.fitsSystemWindows = true
+
+        root.addView(LogoView(this), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
+
+        content = FrameLayout(this)
+        root.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        val line = View(this)
+        line.setBackgroundColor(Ui.NAVY3)
+        root.addView(line, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+
+        val bar = LinearLayout(this)
+        bar.orientation = LinearLayout.HORIZONTAL
+        bar.setBackgroundColor(Ui.NAVY2)
+        bar.setPadding(dp(4), dp(6), dp(4), dp(6))
+        tabs.forEachIndexed { i, t ->
+            val item = LinearLayout(this)
+            item.orientation = LinearLayout.VERTICAL
+            item.gravity = Gravity.CENTER
+            val icon = ImageView(this)
+            icon.setImageResource(t.icon)
+            item.addView(icon, LinearLayout.LayoutParams(dp(26), dp(26)))
+            val label = TextView(this)
+            label.text = t.title
+            label.typeface = Ui.BOLD
+            label.textSize = 10.5f
+            label.isSingleLine = true
+            label.gravity = Gravity.CENTER
+            label.setPadding(0, dp(3), 0, 0)
+            item.addView(label)
+            item.setOnClickListener { showTab(i) }
+            bar.addView(item, LinearLayout.LayoutParams(0, dp(58), 1f).apply { leftMargin = dp(2); rightMargin = dp(2) })
+            tabViews.add(item)
         }
+        root.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        setContentView(root)
+    }
+
+    private fun showTab(i: Int) {
+        current = i
+        prefs.mainTab = i
+        tabViews.forEachIndexed { idx, item ->
+            val sel = idx == i
+            val color = if (sel) Ui.LIME else Ui.GREY
+            (item.getChildAt(0) as ImageView).setColorFilter(color, PorterDuff.Mode.SRC_IN)
+            (item.getChildAt(1) as TextView).setTextColor(color)
+            item.background = if (sel) Ui.rounded(0x22C6FF00, dp(12).toFloat()) else null
+        }
+        content.removeAllViews()
+        val v = when (i) {
+            0 -> partidas()
+            1 -> entrenamientos()
+            2 -> multimedia()
+            else -> yo()
+        }
+        content.addView(v, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    private fun go(cls: Class<*>) = startActivity(Intent(this, cls))
+
+    private fun openWeb() {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(prefs.webUrl)))
+        } catch (e: Exception) {
+            Ui.toast(this, "No se pudo abrir la plataforma")
+        }
+    }
+
+    // ------------------------------------------------------------------ PARTIDAS
+
+    private fun partidas(): View = page {
+        title("Partidas")
+        label("Graba, emite en directo y resume tus partidos.")
+        button("Grabar un partido", primary = true) { go(SetupActivity::class.java) }
+        button("Cámara extra (otro ángulo)") { go(CameraModeActivity::class.java) }
+        button("Ver un directo del club") { go(ViewerActivity::class.java) }
+
+        val matches = MatchStore.list(this@MainActivity)
+        title("Últimos partidos", 20f)
+        if (matches.isEmpty()) label("Todavía no has grabado ningún partido.")
+        for (m in matches.take(5)) addView(MatchCard.view(this@MainActivity, m), lp(12))
+        if (matches.size > 5) button("Ver todos los partidos (${matches.size})") { go(MatchesActivity::class.java) }
+    }
+
+    // ------------------------------------------------------------------ ENTRENAMIENTOS
+
+    private fun entrenamientos(): View = page { TrainingSection.fill(this@MainActivity, this) }
+
+    // ------------------------------------------------------------------ MULTIMEDIA
+
+    private class MediaItem(val match: Match, val type: String, val file: File)
+
+    private fun typeOf(type: String): Int = when (type) {
+        Match.OUT_SUMMARY -> 1
+        Match.OUT_REPLAYS -> 2
+        Match.OUT_FULL -> 3
+        else -> 4
+    }
+
+    private fun multimedia(): View = page {
+        title("Multimedia")
+        label("Todos los vídeos guardados en este móvil.")
+        choice(listOf("Todos", "Resúmenes", "Repet.", "Completos", "Ángulos"), mediaFilter) {
+            mediaFilter = it
+            showTab(2)
+        }
+        val items = ArrayList<MediaItem>()
+        for (m in MatchStore.list(this@MainActivity)) {
+            for ((type, name) in m.outputs) {
+                val f = MatchStore.file(this@MainActivity, m, name)
+                if (f.exists() && (mediaFilter == 0 || typeOf(type) == mediaFilter)) items.add(MediaItem(m, type, f))
+            }
+        }
+        if (items.isEmpty()) {
+            label(if (mediaFilter == 0) "Aún no hay vídeos. Graba un partido para empezar." else "No hay vídeos de este tipo.")
+        }
+        val fmt = SimpleDateFormat("d MMM yyyy", Locale("es", "ES"))
+        for (item in items) addView(mediaRow(item, fmt), lp(10))
+
+        title("Plataforma", 20f)
+        label("Los vídeos subidos se pueden ver y descargar desde cualquier sitio.")
+        button("Abrir la plataforma de vídeos") { openWeb() }
+    }
+
+    private fun mediaRow(item: MediaItem, fmt: SimpleDateFormat): View {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.background = Ui.rounded(Ui.NAVY2, dp(14).toFloat())
+        row.setPadding(dp(14), dp(10), dp(10), dp(10))
+
+        val texts = LinearLayout(this)
+        texts.orientation = LinearLayout.VERTICAL
+        val t = TextView(this)
+        val extra = if (item.type.startsWith("angulo")) " · ${item.match.cameraName}" else ""
+        t.text = MatchDetailActivity.typeLabel(item.type) + extra
+        t.setTextColor(if (item.type == Match.OUT_SUMMARY) Ui.LIME else Ui.WHITE)
+        t.typeface = Ui.BOLD
+        t.textSize = 16f
+        texts.addView(t)
+        val sub = TextView(this)
+        val mb = item.file.length() / (1024 * 1024)
+        val online = if (item.match.uploaded.containsKey(item.type)) " · en la plataforma" else ""
+        sub.text = "${item.match.title}\n${fmt.format(Date(item.match.createdAt))} · $mb MB$online"
+        sub.setTextColor(Ui.GREY)
+        sub.textSize = 13f
+        texts.addView(sub)
+        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        fun small(text: String, primary: Boolean, onClick: () -> Unit) {
+            val b = TextView(this)
+            b.text = text
+            b.typeface = Ui.BOLD
+            b.textSize = 14f
+            b.gravity = Gravity.CENTER
+            b.setTextColor(if (primary) Ui.NAVY else Ui.WHITE)
+            b.background = Ui.rounded(if (primary) Ui.LIME else Ui.NAVY3, dp(10).toFloat())
+            b.setPadding(dp(12), dp(10), dp(12), dp(10))
+            b.setOnClickListener { onClick() }
+            row.addView(b, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(6) })
+        }
+        small("▶ Ver", true) { play(item.file) }
+        small("Compartir", false) { share(item) }
+        row.setOnClickListener {
+            val i = Intent(this, MatchDetailActivity::class.java)
+            i.putExtra(MatchDetailActivity.EXTRA_ID, item.match.id)
+            startActivity(i)
+        }
+        return row
+    }
+
+    private fun uriFor(f: File): Uri = FileProvider.getUriForFile(this, "$packageName.files", f)
+
+    private fun play(f: File) {
+        val i = Intent(Intent.ACTION_VIEW)
+        i.setDataAndType(uriFor(f), "video/mp4")
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try { startActivity(i) } catch (e: Exception) { Ui.toast(this, "No hay reproductor de vídeo") }
+    }
+
+    private fun share(item: MediaItem) {
+        val i = Intent(Intent.ACTION_SEND)
+        i.type = "video/mp4"
+        i.putExtra(Intent.EXTRA_STREAM, uriFor(item.file))
+        val link = item.match.uploaded[item.type]
+        i.putExtra(Intent.EXTRA_TEXT, item.match.title + (link?.let { "\n$it" } ?: ""))
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startActivity(Intent.createChooser(i, "Compartir vídeo"))
+    }
+
+    // ------------------------------------------------------------------ YO
+
+    private fun yo(): View = page {
+        val ctx = this@MainActivity
+        title(prefs.playerName.ifBlank { "Yo" })
+        label("Tu nombre")
+        val name = input("Nombre", prefs.playerName)
+        label("Juegas en el lado de…")
+        var side = prefs.playerSide
+        choice(listOf("Drive", "Revés", "Los dos"), side) { side = it }
+        label("Nivel")
+        var level = prefs.playerLevel
+        choice(listOf("Iniciación", "Intermedio", "Avanzado", "Competición"), level) { level = it }
+        label("Mano con la que juegas")
+        choice(listOf("Derecha", "Izquierda"), if (TrainingStore.rightHanded(ctx)) 0 else 1) {
+            TrainingStore.setRightHanded(ctx, it == 0)
+        }
+        label("Tu club")
+        val club = input("Club", prefs.club)
+        button("Guardar mi perfil", primary = true) {
+            prefs.playerName = name.text.toString()
+            prefs.playerSide = side
+            prefs.playerLevel = level
+            prefs.club = club.text.toString().trim()
+            Ui.toast(ctx, "Perfil guardado")
+            showTab(3)
+        }
+
+        // Números
+        val matches = MatchStore.list(ctx).filter { it.role == Match.ROLE_MAIN }
+        val minutes = matches.sumOf { it.durationMs } / 60000
+        val points = matches.sumOf { it.points.size }
+        val reviews = matches.sumOf { m -> m.markers.count { it.type == "review" } }
+        val strokes = TrainingStore.list(ctx).flatMap { it.strokes }
+        title("Mis números", 20f)
+        label("${matches.size} partidos grabados · $minutes min de vídeo", 16f, Ui.WHITE)
+        label("$points puntos apuntados · $reviews videoarbitrajes", 16f, Ui.WHITE)
+        if (strokes.isEmpty()) {
+            label("Aún no has analizado golpes en Entrenamientos", 16f, Ui.GREY)
+        } else {
+            val avg = strokes.map { it.optInt("score") }.average().toInt()
+            label("${strokes.size} golpes analizados · nota media $avg/100", 16f, ResultCard.scoreColor(avg))
+        }
+
+        title("Más", 20f)
+        button("Ajustes") { go(SettingsActivity::class.java) }
+        button("Plataforma de vídeos") { openWeb() }
+        val version = try {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        } catch (e: Exception) { "" }
+        label("Padel Grabber $version", 12f, Ui.GREY)
     }
 }

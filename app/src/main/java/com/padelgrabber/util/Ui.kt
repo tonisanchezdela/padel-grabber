@@ -48,18 +48,24 @@ object Ui {
 
 fun Context.dp(v: Int): Int = Ui.dp(this, v.toFloat())
 
-fun Activity.screen(build: LinearLayout.() -> Unit): LinearLayout {
+/** Página con scroll y una columna, sin colocarla en la pantalla. */
+fun Context.page(build: LinearLayout.() -> Unit): ScrollView {
     val scroll = ScrollView(this)
     scroll.setBackgroundColor(Ui.NAVY)
     scroll.isFillViewport = true
-    scroll.fitsSystemWindows = true
     val col = LinearLayout(this)
     col.orientation = LinearLayout.VERTICAL
     col.setPadding(dp(20), dp(24), dp(20), dp(32))
     scroll.addView(col, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     col.build()
+    return scroll
+}
+
+fun Activity.screen(build: LinearLayout.() -> Unit): LinearLayout {
+    val scroll = page(build)
+    scroll.fitsSystemWindows = true
     setContentView(scroll)
-    return col
+    return scroll.getChildAt(0) as LinearLayout
 }
 
 fun LinearLayout.lp(topMarginDp: Int = 8): LinearLayout.LayoutParams {
