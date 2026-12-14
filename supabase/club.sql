@@ -824,3 +824,194 @@ on conflict (id) do nothing;
 update public.profiles set rol = 'admin'
 where id = (select id from public.profiles order by creado limit 1)
   and not exists (select 1 from public.profiles where rol = 'admin');
+
+-- =====================================================================
+-- MASTER (gestión del club) y SLAVE (jugadores)
+-- =====================================================================
+
+-- ---------------------------------------------------------------- Ficha del cliente
+alter table public.profiles add column if not exists dni text;
+alter table public.profiles add column if not exists direccion text;
+alter table public.profiles add column if not exists fecha_nacimiento date;
+alter table public.profiles add column if not exists acepta_comunicaciones boolean not null default true;
+
+-- Notas internas del club sobre cada cliente (el jugador no las ve)
+create table if not exists public.notas_clientes (
+  user_id     uuid primary key references public.profiles(id) on delete cascade,
+  notas       text not null default '',
+  actualizado timestamptz not null default now()
+);
+alter table public.notas_clientes enable row level security;
+drop policy if exists "club" on public.notas_clientes;
+create policy "club" on public.notas_clientes for select to authenticated
+  using (public.es_staff((select club_id from public.profiles p where p.id = user_id)));
+grant select on public.notas_clientes to authenticated;
+
+grant update (nombre, telefono, lado, dni, direccion, fecha_nacimiento, acepta_comunicaciones) on public.profiles to authenticated;
+
+create or replace function public.mi_rol() returns text
+language sql stable security definer set search_path = public as $$
+  select coalesce((select rol from public.profiles where id = auth.uid()), 'jugador')
+$$;
+
+-- El club edita los datos de un cliente. p_datos: {"nombre","telefono","dni","direccion","fecha_nacimiento","lado","notas"}
+create or replace function public.editar_cliente(p_user uuid, p_datos jsonb)
+returns void language plpgsql security definer set search_path = public as $$
+declare c uuid;
+begin
+  select club_id into c from public.profiles where id = p_user;
+  if not public.es_staff(c) then raise exception 'Solo el club puede editar clientes'; end if;
+  update public.profiles set
+    nombre           = coalesce(nullif(p_datos ->> 'nombre', ''), nombre),
+    telefono         = case when p_datos ? 'telefono' then nullif(p_datos ->> 'telefono', '') else telefono end,
+    dni              = case when p_datos ? 'dni' then nullif(p_datos ->> 'dni', '') else dni end,
+    direccion        = case when p_datos ? 'direccion' then nullif(p_datos ->> 'direccion', '') else direccion end,
+    fecha_nacimiento = case when p_datos ? 'fecha_nacimiento' then nullif(p_datos ->> 'fecha_nacimiento', '')::date else fecha_nacimiento end,
+    lado             = coalesce(nullif(p_datos ->> 'lado', ''), lado)
+  where id = p_user;
+  if p_datos ? 'notas' then
+    insert into public.notas_clientes (user_id, notas) values (p_user, coalesce(p_datos ->> 'notas', ''))
+    on conflict (user_id) do update set notas = excluded.notas, actualizado = now();
+  end if;
+end $$;
+
+-- ---------------------------------------------------------------- Cambios en reservas
+
+-- Mover una reserva a otra pista u hora (el club siempre; quien reservó, si hay tiempo)
+create or replace function public.mover_reserva(p_reserva uuid, p_pista uuid, p_inicio timestamptz)
+returns void language plpgsql security definer set search_path = public as $$
+declare
+  r public.reservas;
+  cl public.clubs;
+  staff boolean;
+begin
+  select * into r from public.reservas where id = p_reserva for update;
+  if not found or r.estado <> 'confirmada' then raise exception 'Esa reserva ya no existe'; end if;
+  staff := public.es_staff(r.club_id);
+  select * into cl from public.clubs where id = r.club_id;
+  if not staff then
+    if r.creada_por is distinct from auth.uid() then raise exception 'Solo quien reservó o el club pueden cambiarla'; end if;
+    if r.inicio - make_interval(hours => cl.horas_cancelacion) < now() then
+      raise exception 'Ya no se puede cambiar: faltan menos de % horas', cl.horas_cancelacion;
+    end if;
+  end if;
+  if p_inicio < now() - interval '5 minutes' then raise exception 'Esa hora ya ha pasado'; end if;
+  if not exists (select 1 from public.pistas where id = p_pista and club_id = r.club_id and activa) then
+    raise exception 'Esa pista no está disponible';
+  end if;
+  begin
+    update public.reservas set pista_id = p_pista, inicio = p_inicio, fin = p_inicio + (r.fin - r.inicio) where id = r.id;
+  exception when exclusion_violation then
+    raise exception 'Esa pista ya está ocupada a esa hora';
+  end;
+end $$;
+
+-- El club cambia tipo, niveles o notas de una reserva
+create or replace function public.editar_reserva(p_reserva uuid, p_tipo text default null,
+  p_nivel_min numeric default null, p_nivel_max numeric default null, p_notas text default null)
+returns void language plpgsql security definer set search_path = public as $$
+declare r public.reservas;
+begin
+  select * into r from public.reservas where id = p_reserva for update;
+  if not found then raise exception 'Esa reserva no existe'; end if;
+  if not public.es_staff(r.club_id) then
+    if r.creada_por is distinct from auth.uid() then raise exception 'Solo el club puede editar esta reserva'; end if;
+    update public.reservas set notas = coalesce(p_notas, notas) where id = r.id;
+    return;
+  end if;
+  if p_tipo is not null and p_tipo not in ('privada', 'abierta', 'bloqueo') then raise exception 'Tipo no válido'; end if;
+  update public.reservas set
+    tipo = coalesce(p_tipo, tipo),
+    nivel_min = case when coalesce(p_tipo, tipo) = 'abierta' then coalesce(p_nivel_min, nivel_min) else null end,
+    nivel_max = case when coalesce(p_tipo, tipo) = 'abierta' then coalesce(p_nivel_max, nivel_max) else null end,
+    notas = coalesce(p_notas, notas)
+  where id = r.id;
+end $$;
+
+-- El club apunta a un cliente (o un acompañante suyo) en una reserva, sin mirar el nivel
+create or replace function public.apuntar_jugador(p_reserva uuid, p_user uuid, p_pago text default 'recepcion', p_invitado text default null)
+returns void language plpgsql security definer set search_path = public as $$
+declare
+  r public.reservas;
+  cl public.clubs;
+  ocupadas int;
+  titular boolean;
+begin
+  select * into r from public.reservas where id = p_reserva for update;
+  if not found or r.estado <> 'confirmada' then raise exception 'Esa reserva ya no existe'; end if;
+  if not public.es_staff(r.club_id) then raise exception 'Solo el club puede apuntar a otros jugadores'; end if;
+  select count(*) into ocupadas from public.reserva_jugadores where reserva_id = r.id;
+  if ocupadas >= r.plazas then raise exception 'La reserva está completa'; end if;
+  select * into cl from public.clubs where id = r.club_id;
+  titular := nullif(trim(coalesce(p_invitado, '')), '') is null
+             and not exists (select 1 from public.reserva_jugadores where reserva_id = r.id and user_id = p_user and invitado is null);
+  if not titular and nullif(trim(coalesce(p_invitado, '')), '') is null then
+    raise exception 'Ese jugador ya está en la reserva: escribe el nombre del acompañante';
+  end if;
+  perform public._ocupar(r, p_user, 1, case when r.tipo = 'privada' then 'incluido' else p_pago end,
+                         array[p_invitado], titular, round(r.precio / r.plazas, 2),
+                         'Partida ' || to_char(r.inicio at time zone cl.zona, 'DD/MM HH24:MI'));
+end $$;
+
+-- ---------------------------------------------------------------- Mensajes entre jugadores
+create or replace function public.enviar_mensaje(p_asunto text, p_texto text, p_para uuid default null, p_a_todos boolean default false)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare
+  yo uuid := auth.uid();
+  c uuid := public.mi_club();
+  staff boolean := public.es_staff(public.mi_club());
+  nid uuid;
+begin
+  if yo is null or c is null then raise exception 'Tienes que iniciar sesión'; end if;
+  if not staff and p_a_todos then raise exception 'Solo el club puede escribir a todos'; end if;
+  if p_para is not null and not exists (select 1 from public.profiles where id = p_para and club_id = c) then
+    raise exception 'Ese jugador no es de tu club';
+  end if;
+  if p_para = yo then raise exception 'No puedes escribirte a ti mismo'; end if;
+  if coalesce(trim(p_texto), '') = '' then raise exception 'El mensaje está vacío'; end if;
+  insert into public.mensajes (club_id, de, de_nombre, para, a_todos, asunto, texto)
+  values (c, yo, (select nombre from public.profiles where id = yo), p_para, coalesce(p_a_todos, false), coalesce(p_asunto, ''), p_texto)
+  returning id into nid;
+  return nid;
+end $$;
+
+-- ---------------------------------------------------------------- Economía
+create or replace function public.resumen_economico(p_desde date, p_hasta date)
+returns json language plpgsql stable security definer set search_path = public as $$
+declare c uuid := public.mi_club(); res json;
+begin
+  if not public.es_staff(c) then raise exception 'Solo el club puede ver la economía'; end if;
+  select json_build_object(
+    'por_tipo', coalesce((select json_object_agg(tipo, total) from (
+        select tipo, sum(importe) as total from public.movimientos
+        where club_id = c and creado >= p_desde and creado < p_hasta + 1 group by tipo) t), '{}'::json),
+    'cobrado_recepcion', coalesce((select sum(importe) from public.movimientos
+        where club_id = c and tipo = 'recarga' and creado >= p_desde and creado < p_hasta + 1), 0),
+    'reservas', (select count(*) from public.reservas
+        where club_id = c and estado = 'confirmada' and tipo <> 'bloqueo' and inicio >= p_desde and inicio < p_hasta + 1),
+    'plazas', (select count(*) from public.reserva_jugadores rj join public.reservas r on r.id = rj.reserva_id
+        where r.club_id = c and r.estado = 'confirmada' and r.inicio >= p_desde and r.inicio < p_hasta + 1),
+    'saldo_total', coalesce((select sum(saldo) from public.monederos where club_id = c), 0),
+    'clientes', (select count(*) from public.profiles where club_id = c),
+    'en_negativo', (select count(*) from public.monederos where club_id = c and saldo < 0),
+    'deuda', coalesce((select -sum(saldo) from public.monederos where club_id = c and saldo < 0), 0)
+  ) into res;
+  return res;
+end $$;
+
+-- ---------------------------------------------------------------- Multimedia: el club puede borrar vídeos
+drop policy if exists "videos borrar club" on public.videos;
+do $$ begin
+  if exists (select 1 from information_schema.tables where table_schema = 'public' and table_name = 'videos') then
+    execute 'create policy "videos borrar club" on public.videos for delete to authenticated using (public.es_staff(public.mi_club()))';
+    execute 'grant delete on public.videos to authenticated';
+  end if;
+end $$;
+
+grant execute on function public.mi_rol() to authenticated;
+grant execute on function public.editar_cliente(uuid, jsonb) to authenticated;
+grant execute on function public.mover_reserva(uuid, uuid, timestamptz) to authenticated;
+grant execute on function public.editar_reserva(uuid, text, numeric, numeric, text) to authenticated;
+grant execute on function public.apuntar_jugador(uuid, uuid, text, text) to authenticated;
+grant execute on function public.enviar_mensaje(text, text, uuid, boolean) to authenticated;
+grant execute on function public.resumen_economico(date, date) to authenticated;

@@ -14,16 +14,20 @@ App Android para grabar partidas de pádel con el propio móvil. El marcador va 
 | 6 | **Plataforma web**: los vídeos se suben a Supabase y se ven y descargan desde una web (GitHub Pages). |
 | 7 | **Entrenamiento**: análisis de golpes en directo o desde un vídeo (codo, hombro, rodillas, giro del tronco, altura del impacto, terminación) con nota y consejos, y guía de biomecánica de derecha, revés, volea, bandeja, víbora, remate y saque. |
 
-## PARTIDAS: el club (como Matchpoint)
+## MASTER y PARTIDAS (el club, como Matchpoint)
 
-En la sección **PARTIDAS** cada jugador entra con su cuenta del club y puede:
-reservar pista, crear o apuntarse a **partidas abiertas** de su nivel, ver **mis reservas** y el **calendario**,
-pagar con su **monedero**, comprar **bonos** y pagar la **cuota de socio**, leer y enviar **mensajes**,
-ver **noticias**, **promociones** y su **nivel**.
+La misma app tiene dos caras según la cuenta:
 
-El club lo gestiona desde el **panel web**: `https://TU_USUARIO.github.io/padel-grabber/admin/`
-(reservas del día en cuadrícula, bloqueos, socios, recargas de saldo, venta de bonos, cuotas, niveles y roles,
-partidas abiertas, multimensajes, correos a grupos, noticias, promociones, pistas y tarifas, caja del día y datos del club).
+- **MASTER** (solo la cuenta del gestor: admin o recepción). Aparece en el menú principal y contiene la gestión completa:
+  **Clientes** (base de datos, ficha con datos personales y notas internas, saldo y movimientos, bonos, cuota, nivel e historial, histórico de partidas),
+  **Planificación** (cuadrícula del día: crear, mover, editar, apuntar o quitar jugadores, bloquear y cancelar),
+  **Economía** (caja, resumen por periodo, deudas), **Pagos** (de ejemplo, aún sin pasarela), **Mensajería** (a uno o a todos),
+  **Multimedia** (vídeos subidos del club), **Noticias y promociones**, **Pistas y precios** y **Datos del club**.
+  También existe el panel web: `https://TU_USUARIO.github.io/padel-grabber/admin/`.
+- **PARTIDAS** (todos los que se dan de alta): partidas abiertas, reservar pista, **mis partidas** (cambiar o borrar las próximas y ver las anteriores),
+  **mensajes** con el club y con otros jugadores, **saldo y bonos**, **mi nivel** y noticias.
+
+ENTRENAMIENTOS, MULTIMEDIA (grabar, directo y vídeos) y YO siguen igual para todos.
 
 **Puesta en marcha (una vez):**
 1. En Supabase › SQL Editor ejecuta `supabase/club.sql` (crea todo y unos datos de ejemplo: 4 pistas, tarifas, bonos y cuotas).
@@ -31,7 +35,7 @@ partidas abiertas, multimensajes, correos a grupos, noticias, promociones, pista
 3. En Supabase › Authentication › Sign In / Providers puedes desactivar «Confirm email» si no quieres que cada jugador tenga que confirmar su correo.
 4. Entra al panel, cambia el nombre del club, horario, pistas y precios.
 
-Los pagos funcionan con **saldo**: el jugador paga en recepción y el club se lo carga en el monedero. Las reservas, bonos y cuotas se descuentan de ese saldo (o se pagan en recepción). Se puede añadir pago con tarjeta más adelante.
+Los pagos funcionan con **saldo**: el jugador paga en recepción y el club se lo carga en el monedero. Las reservas, bonos y cuotas se descuentan de ese saldo (o se pagan en recepción). El pago con tarjeta está **solo de ejemplo** (no cobra nada) hasta que se conecte una pasarela.
 
 ## 1. Conseguir la APK
 

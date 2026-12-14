@@ -456,7 +456,8 @@ class ClubActivity : ComponentActivity() {
                 when {
                     creator -> {
                         if (free > 0) chip("Añadir acompañante", primary = true) { join(r, free, each, alreadyIn = true, privada = !abierta) }
-                        chip("Cancelar reserva") { cancel(r.getString("id")) }
+                        chip("Cambiar") { ClubDialogs.moveBooking(this@ClubActivity, r) { show() } }
+                        chip("Borrar") { cancel(r.getString("id")) }
                     }
                     mineIn -> {
                         if (free > 0 && abierta) chip("Apuntar a otro", primary = true) { join(r, free, each, alreadyIn = true, privada = false) }
@@ -533,7 +534,7 @@ class ClubActivity : ComponentActivity() {
     // ================================================================== MIS RESERVAS
 
     private fun misReservas() {
-        loading("Mis reservas")
+        loading("Mis partidas")
         bg({
             val me = loadMe()
             val mine = objs(ClubApi.list("reserva_jugadores?select=reserva_id&user_id=eq.${ClubApi.q(uid)}"))
@@ -542,17 +543,22 @@ class ClubActivity : ComponentActivity() {
                 "reservas?select=$RES_FIELDS&estado=eq.confirmada&id=in.(${mine.joinToString(",")})&order=inicio"
             ))
             Triple(me, list, playersFor(list))
-        }, failScreen("Mis reservas")) { (me, list, players) ->
+        }, failScreen("Mis partidas")) { (me, list, players) ->
             val now = ZonedDateTime.now(Fmt.zone)
             val next = list.filter { Fmt.parse(it.getString("fin")).isAfter(now) }
-            val past = list.filter { !Fmt.parse(it.getString("fin")).isAfter(now) }.reversed().take(20)
+            val past = list.filter { !Fmt.parse(it.getString("fin")).isAfter(now) }.reversed().take(40)
             screen {
-                title("Mis reservas")
-                if (next.isEmpty()) label("No tienes reservas próximas.", 15f, Ui.WHITE)
+                title("Mis partidas")
+                title("Próximas", 18f)
+                if (next.isEmpty()) label("No tienes partidas próximas.", 15f, Ui.WHITE)
                 for (r in next) bookingCard(this, me, r, players, upcoming = true)
-                button("Reservar pista", primary = true) { section = RESERVAR; show() }
+                row {
+                    chip("Reservar pista", primary = true) { section = RESERVAR; show() }
+                    chip("Partidas abiertas") { section = ABIERTAS; show() }
+                }
+                title("Partidos anteriores", 18f)
+                if (past.isEmpty()) label("Todavía no has jugado ninguna.")
                 if (past.isNotEmpty()) {
-                    title("Anteriores", 18f)
                     for (r in past) bookingCard(this, me, r, players, upcoming = false)
                 }
             }
@@ -562,18 +568,23 @@ class ClubActivity : ComponentActivity() {
     // ================================================================== MONEDERO
 
     private fun monedero() {
-        loading("Monedero")
+        loading("Saldo y bonos")
         bg({
             val m = ClubApi.first("monederos?select=saldo&user_id=eq.${ClubApi.q(uid)}")
             val movs = objs(ClubApi.list("movimientos?select=importe,saldo_despues,tipo,concepto,creado&user_id=eq.${ClubApi.q(uid)}&order=creado.desc&limit=60"))
             Pair(m?.optDouble("saldo") ?: 0.0, movs)
-        }, failScreen("Monedero")) { (saldo, movs) ->
+        }, failScreen("Saldo y bonos")) { (saldo, movs) ->
             screen {
-                title("Monedero")
+                title("Saldo y bonos")
                 card {
                     text("Tu saldo", 14f, Ui.GREY)
                     text(Fmt.euros(saldo), 34f, if (saldo < 0) 0xFFFF7A6B.toInt() else Ui.LIME, bold = true)
                     text("Para recargar, paga en recepción y te lo cargan al momento.", 13f, Ui.GREY)
+                    row {
+                        chip("Recargar con tarjeta", primary = true) { PagosDemo.pagar(this@ClubActivity, "Recarga de monedero", null) }
+                        chip("Mis bonos y cuota") { section = BONOS; show() }
+                    }
+                    text("El pago con tarjeta es de ejemplo: aún no hay pasarela.", 12f, 0xFFFFD60A.toInt())
                 }
                 title("Movimientos", 18f)
                 if (movs.isEmpty()) label("Todavía no hay movimientos.")
@@ -625,15 +636,21 @@ class ClubActivity : ComponentActivity() {
                 for (b in catB) card {
                     text("${b.optString("nombre")} · ${Fmt.euros(b.optDouble("precio"))}", 16f, Ui.WHITE, bold = true)
                     text("${b.optInt("sesiones")} sesiones · válido ${b.optInt("validez_dias")} días", 14f, Ui.GREY)
-                    row { chip("Comprar con mi saldo", primary = true) { buy("comprar_bono", "p_bono", b.getString("id"), b.optString("nombre")) } }
+                    row {
+                        chip("Comprar con mi saldo", primary = true) { buy("comprar_bono", "p_bono", b.getString("id"), b.optString("nombre")) }
+                        chip("Con tarjeta") { PagosDemo.pagar(this@ClubActivity, b.optString("nombre"), b.optDouble("precio")) }
+                    }
                 }
                 if (catC.isNotEmpty()) title("Hacerte socio", 18f)
                 for (c in catC) card {
                     text("${c.optString("nombre")} · ${Fmt.euros(c.optDouble("importe"))}", 16f, Ui.WHITE, bold = true)
                     text("${c.optInt("meses")} ${if (c.optInt("meses") == 1) "mes" else "meses"}", 14f, Ui.GREY)
-                    row { chip("Pagar con mi saldo", primary = true) { buy("pagar_cuota", "p_cuota", c.getString("id"), c.optString("nombre")) } }
+                    row {
+                        chip("Pagar con mi saldo", primary = true) { buy("pagar_cuota", "p_cuota", c.getString("id"), c.optString("nombre")) }
+                        chip("Con tarjeta") { PagosDemo.pagar(this@ClubActivity, c.optString("nombre"), c.optDouble("importe")) }
+                    }
                 }
-                label("También puedes pagarlos en recepción.", 13f, Ui.GREY)
+                label("También puedes pagarlos en recepción. El pago con tarjeta es de ejemplo: aún no hay pasarela.", 13f, Ui.GREY)
             }
         }
     }
@@ -707,17 +724,28 @@ class ClubActivity : ComponentActivity() {
         bg({
             val msgs = objs(ClubApi.list("mensajes?select=id,de,de_nombre,para,a_todos,asunto,texto,creado&order=creado.desc&limit=100"))
             val read = objs(ClubApi.list("mensajes_leidos?select=mensaje_id&user_id=eq.${ClubApi.q(uid)}")).map { it.getString("mensaje_id") }.toSet()
-            Pair(msgs, read)
-        }, failScreen("Mensajes")) { (msgs, read) ->
+            val club = ClubData.club()
+            val players = objs(ClubApi.list("jugadores?select=id,nombre,nivel&club_id=eq.${club.id}&order=nombre")).filter { it.optString("id") != uid }
+            Triple(msgs, read, players)
+        }, failScreen("Mensajes")) { (msgs, read, players) ->
+            val names = players.associate { it.getString("id") to it.optString("nombre") }
             screen {
                 title("Mensajes")
-                button("Escribir al club", primary = true) { compose() }
+                row {
+                    chip("Escribir al club", primary = true) { compose() }
+                    chip("Escribir a un jugador") {
+                        ClubDialogs.pickPlayer(this@ClubActivity, "¿A quién?", players) { p ->
+                            ClubDialogs.compose(this@ClubActivity, p.getString("id"), p.optString("nombre"), false) { mensajes() }
+                        }
+                    }
+                }
                 if (msgs.isEmpty()) label("No tienes mensajes.")
                 for (m in msgs) {
                     val mineOut = m.optString("de") == uid
                     val unread = !mineOut && m.getString("id") !in read
                     val cardView = card {
                         val who = when {
+                            mineOut && !m.isNull("para") -> "Tú → ${names[m.optString("para")] ?: "jugador"}"
                             mineOut -> "Tú → club"
                             m.optBoolean("a_todos") -> "Club · a todos"
                             else -> m.optString("de_nombre").ifBlank { "Club" }
@@ -727,18 +755,23 @@ class ClubActivity : ComponentActivity() {
                         text("$who · ${Fmt.full(Fmt.parse(m.getString("creado")))}", 12f, Ui.GREY)
                         text(m.optString("texto").let { if (it.length > 120) it.take(120) + "…" else it }, 14f)
                     }
-                    cardView.setOnClickListener { openMessage(m, unread) }
+                    cardView.setOnClickListener { openMessage(m, unread, names) }
                 }
             }
         }
     }
 
-    private fun openMessage(m: JSONObject, unread: Boolean) {
+    private fun openMessage(m: JSONObject, unread: Boolean, names: Map<String, String> = emptyMap()) {
+        val from = m.optString("de")
+        val fromPlayer = from in names
         AlertDialog.Builder(this)
             .setTitle(m.optString("asunto").ifBlank { "Mensaje" })
             .setMessage(m.optString("texto"))
             .setPositiveButton("Cerrar", null)
-            .setNeutralButton("Responder") { _, _ -> compose("Re: " + m.optString("asunto")) }
+            .setNeutralButton("Responder") { _, _ ->
+                if (fromPlayer) ClubDialogs.compose(this, from, names[from] ?: "jugador", false, "Re: " + m.optString("asunto")) { mensajes() }
+                else compose("Re: " + m.optString("asunto"))
+            }
             .show()
         if (unread) {
             bg({ ClubApi.insert("mensajes_leidos", JSONObject().put("mensaje_id", m.getString("id")).put("user_id", uid)) }, {}) { mensajes() }
@@ -781,6 +814,7 @@ class ClubActivity : ComponentActivity() {
                     text(Fmt.full(Fmt.parse(n.getString("creado"))), 12f, Ui.GREY)
                     text(n.optString("texto"), 15f)
                 }
+                button("Ver promociones del club", primary = true) { section = PROMOS; show() }
             }
         }
     }
@@ -832,7 +866,7 @@ class ClubActivity : ComponentActivity() {
                     text(String.format(Fmt.ES, "%.2f", me.nivel), 40f, Ui.LIME, bold = true)
                     text(levelName(me.nivel), 15f)
                 }
-                label("El club revisa tu nivel según tus partidos. Las partidas abiertas se ajustan a tu nivel (± 0,5).")
+                label("El club revisa tu nivel según tus partidos. Las partidas abiertas se ajustan a tu nivel (± 0,25 del nivel de quien la abre).")
                 title("Escala", 18f)
                 for ((n, t) in listOf(1.0 to "Iniciación", 2.0 to "Iniciación avanzada", 3.0 to "Intermedio",
                     4.0 to "Intermedio alto", 5.0 to "Avanzado", 6.0 to "Competición", 7.0 to "Profesional")) {

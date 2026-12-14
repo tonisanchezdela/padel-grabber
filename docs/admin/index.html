@@ -79,7 +79,7 @@
   var TABS = [
     ['reservas', 'Reservas'], ['abiertas', 'Partidas abiertas'], ['socios', 'Socios'], ['mensajes', 'Mensajes'],
     ['correos', 'Correos'], ['noticias', 'Noticias'], ['promos', 'Promociones'], ['catalogo', 'Pistas y precios'],
-    ['caja', 'Caja'], ['club', 'Club']
+    ['caja', 'Caja'], ['pagos', 'Pagos (ejemplo)'], ['club', 'Club']
   ];
 
   // ---------------------------------------------------------------- utilidades
@@ -158,7 +158,7 @@
     app.onclick = null;
     app.innerHTML = '<p class="muted">Cargando…</p>';
     var f = { reservas: reservas, abiertas: abiertas, socios: socios, mensajes: mensajes, correos: correos, noticias: noticias,
-      promos: promos, catalogo: catalogo, caja: caja, club: clubData }[t];
+      promos: promos, catalogo: catalogo, caja: caja, pagos: pagos, club: clubData }[t];
     Promise.resolve().then(f).catch(function (e) { app.innerHTML = '<p class="neg">' + esc(e.message || e) + '</p>'; });
   }
 
@@ -574,6 +574,32 @@
         }).join('') + '</table></div>';
       document.getElementById('cd').onchange = function () { cajaDay = this.value; go('caja'); };
     });
+  }
+
+  // ---------------------------------------------------------------- PAGOS (solo ejemplo, sin pasarela)
+  function pagos() {
+    var d = function (n) { var x = new Date(); x.setDate(x.getDate() - n); return x.toISOString().slice(0, 10); };
+    var list = [
+      [d(0), 'Cliente de ejemplo 1', 'Recarga de monedero', 50, 'Tarjeta ···· 4242', 'Aprobado'],
+      [d(0), 'Cliente de ejemplo 2', 'Bono 10 partidas', 80, 'Bizum', 'Aprobado'],
+      [d(1), 'Cliente de ejemplo 3', 'Pista 1 · 19:00', 32, 'Tarjeta ···· 1881', 'Aprobado'],
+      [d(1), 'Cliente de ejemplo 4', 'Cuota mensual socio', 25, 'Tarjeta ···· 0005', 'Pendiente'],
+      [d(2), 'Cliente de ejemplo 5', 'Recarga de monedero', 20, 'Tarjeta ···· 3220', 'Rechazado'],
+      [d(3), 'Cliente de ejemplo 2', 'Partida abierta · plaza', 8, 'Apple Pay', 'Devuelto'],
+      [d(4), 'Cliente de ejemplo 6', 'Recarga de monedero', 100, 'Tarjeta ···· 9424', 'Aprobado']
+    ];
+    var col = { Aprobado: 'pos', Pendiente: 'muted', Rechazado: 'neg', Devuelto: 'muted' };
+    var ok = list.filter(function (p) { return p[5] === 'Aprobado'; });
+    app.innerHTML = '<h2>Pagos</h2>' +
+      '<div class="card"><b style="color:#FFD60A">MODO EJEMPLO · aún no hay pasarela de pago, no se cobra nada.</b>' +
+      '<p class="muted">Así se verán los cobros con tarjeta, Bizum o Google Pay cuando el club conecte una pasarela (Stripe, Redsys…). Los datos son inventados.</p></div>' +
+      '<div class="grid2"><div class="card"><div class="muted">Cobrado (ejemplo)</div><div class="big pos">' + eur(ok.reduce(function (a, p) { return a + p[3]; }, 0)) + '</div></div>' +
+      '<div class="card"><div class="muted">Pasarela</div><div class="big neg">Sin conectar</div></div></div>' +
+      '<div class="card"><table><tr><th>Fecha</th><th>Cliente</th><th>Concepto</th><th>Método</th><th>Importe</th><th>Estado</th></tr>' +
+      list.map(function (p) {
+        return '<tr><td class="muted">' + p[0] + '</td><td>' + esc(p[1]) + '</td><td>' + esc(p[2]) + '</td><td>' + esc(p[4]) + '</td><td>' + eur(p[3]) +
+          '</td><td class="' + col[p[5]] + '">' + p[5] + '</td></tr>';
+      }).join('') + '</table></div>';
   }
 
   // ---------------------------------------------------------------- CLUB

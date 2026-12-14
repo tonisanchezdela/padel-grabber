@@ -21,6 +21,7 @@ import com.padelgrabber.camera.CameraModeActivity
 import com.padelgrabber.club.ClubActivity
 import com.padelgrabber.club.ClubApi
 import com.padelgrabber.club.ClubSection
+import com.padelgrabber.club.bg
 import com.padelgrabber.match.Match
 import com.padelgrabber.match.MatchStore
 import com.padelgrabber.overlay.OverlayRenderer
@@ -62,9 +63,9 @@ class MainActivity : ComponentActivity() {
     private class Tab(val title: String, val icon: Int, val desc: String)
 
     private val tabs = listOf(
-        Tab("PARTIDAS", R.drawable.ic_tab_partidas, "Reservas, partidas abiertas, monedero, bonos, mensajes y grabación de partidos"),
+        Tab("PARTIDAS", R.drawable.ic_tab_partidas, "Reservas, partidas abiertas, saldo, bonos, mensajes y tu nivel"),
         Tab("ENTRENAMIENTOS", R.drawable.ic_tab_entrenos, "Biomecánica de tus golpes y guía de técnica"),
-        Tab("MULTIMEDIA", R.drawable.ic_tab_multimedia, "Tus vídeos: resúmenes, repeticiones y partidos completos"),
+        Tab("MULTIMEDIA", R.drawable.ic_tab_multimedia, "Graba y emite partidos; tus vídeos, resúmenes y repeticiones"),
         Tab("YO", R.drawable.ic_tab_yo, "Tu perfil, tus números, tu cuenta y ajustes")
     )
 
@@ -78,6 +79,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var topBar: LinearLayout
     private lateinit var topTitle: TextView
     private var current = HOME
+    private var roleChecked = false
     private var mediaFilter = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -163,11 +165,29 @@ class MainActivity : ComponentActivity() {
         val name = prefs.playerName.ifBlank { "" }
         title(if (name.isBlank()) "Menú principal" else "Hola, $name")
         label("¿Qué quieres hacer?")
-        tabs.forEachIndexed { i, t ->
+        com.padelgrabber.club.ClubApi.init(this@MainActivity)
+        if (com.padelgrabber.club.ClubApi.loggedIn && !roleChecked) {
+            roleChecked = true
+            val wasStaff = com.padelgrabber.club.ClubApi.isStaff
+            bg({ com.padelgrabber.club.ClubApi.refreshRole() }, {}) {
+                if (current == HOME && com.padelgrabber.club.ClubApi.isStaff != wasStaff) showTab(HOME)
+            }
+        }
+        if (com.padelgrabber.club.ClubApi.isStaff) {
+            addView(menuCard(Tab("MASTER", R.drawable.ic_tab_partidas, "Gestión del club: clientes, planificación, economía, pagos, mensajería y multimedia"), true) {
+                com.padelgrabber.club.MasterActivity.open(this@MainActivity)
+            }, lp(14))
+        }
+        tabs.forEachIndexed { i, t -> addView(menuCard(t, false) { showTab(i) }, lp(14)) }
+    }
+
+    private fun menuCard(t: Tab, master: Boolean, onClick: () -> Unit): View {
+            val context = this
             val card = LinearLayout(context)
             card.orientation = LinearLayout.HORIZONTAL
             card.gravity = Gravity.CENTER_VERTICAL
-            card.background = Ui.rounded(Ui.NAVY2, dp(18).toFloat(), Ui.NAVY3, dp(1))
+            card.background = if (master) Ui.rounded(0xFF2A1F00.toInt(), dp(18).toFloat(), Ui.LIME, dp(2))
+                else Ui.rounded(Ui.NAVY2, dp(18).toFloat(), Ui.NAVY3, dp(1))
             card.setPadding(dp(18), dp(20), dp(18), dp(20))
             val iconBox = FrameLayout(context)
             iconBox.background = Ui.rounded(0x22C6FF00, dp(16).toFloat())
@@ -196,9 +216,8 @@ class MainActivity : ComponentActivity() {
             arrow.textSize = 30f
             arrow.setTextColor(Ui.LIME)
             card.addView(arrow)
-            card.setOnClickListener { showTab(i) }
-            addView(card, lp(14))
-        }
+            card.setOnClickListener { onClick() }
+            return card
     }
 
     private fun go(cls: Class<*>) = startActivity(Intent(this, cls))
@@ -215,18 +234,6 @@ class MainActivity : ComponentActivity() {
 
     private fun partidas(): View = page {
         ClubSection.fill(this@MainActivity, this)
-
-        title("Grabar partidos", 20f)
-        label("Graba, emite en directo y resume tus partidos.")
-        button("Grabar un partido", primary = true) { go(SetupActivity::class.java) }
-        button("Cámara extra (otro ángulo)") { go(CameraModeActivity::class.java) }
-        button("Ver un directo del club") { go(ViewerActivity::class.java) }
-
-        val matches = MatchStore.list(this@MainActivity)
-        title("Últimos partidos grabados", 20f)
-        if (matches.isEmpty()) label("Todavía no has grabado ningún partido.")
-        for (m in matches.take(5)) addView(MatchCard.view(this@MainActivity, m), lp(12))
-        if (matches.size > 5) button("Ver todos los partidos (${matches.size})") { go(MatchesActivity::class.java) }
     }
 
     // ------------------------------------------------------------------ ENTRENAMIENTOS
@@ -246,6 +253,18 @@ class MainActivity : ComponentActivity() {
 
     private fun multimedia(): View = page {
         title("Multimedia")
+        label("Graba, emite en directo y guarda tus partidos.")
+        button("Grabar un partido", primary = true) { go(SetupActivity::class.java) }
+        button("Cámara extra (otro ángulo)") { go(CameraModeActivity::class.java) }
+        button("Ver un directo del club") { go(ViewerActivity::class.java) }
+
+        val matches = MatchStore.list(this@MainActivity)
+        title("Partidos grabados", 20f)
+        if (matches.isEmpty()) label("Todavía no has grabado ningún partido.")
+        for (m in matches.take(5)) addView(MatchCard.view(this@MainActivity, m), lp(12))
+        if (matches.size > 5) button("Ver todos los partidos (${matches.size})") { go(MatchesActivity::class.java) }
+
+        title("Vídeos", 20f)
         label("Todos los vídeos guardados en este móvil.")
         choice(listOf("Todos", "Resúmenes", "Repet.", "Completos", "Ángulos"), mediaFilter) {
             mediaFilter = it

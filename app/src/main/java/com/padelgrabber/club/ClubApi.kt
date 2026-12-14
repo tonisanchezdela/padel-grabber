@@ -52,6 +52,7 @@ object ClubApi {
         val res = JSONObject(send(post("/auth/v1/signup", body), auth = false))
         if (res.has("access_token")) {
             saveSession(res)
+            try { refreshRole() } catch (_: Exception) {}
             return true
         }
         return false
@@ -60,6 +61,7 @@ object ClubApi {
     fun signIn(email: String, password: String) {
         val body = JSONObject().put("email", email.trim()).put("password", password)
         saveSession(JSONObject(send(post("/auth/v1/token?grant_type=password", body), auth = false)))
+        try { refreshRole() } catch (_: Exception) {}
     }
 
     fun resetPassword(email: String) {
@@ -120,6 +122,24 @@ object ClubApi {
             .header("Prefer", "return=minimal")
             .patch(values.toString().toRequestBody(JSON_TYPE))
         send(b)
+    }
+
+    fun delete(pathWithFilter: String) {
+        send(Request.Builder().url("$url/rest/v1/$pathWithFilter").delete())
+    }
+
+    /** Rol en el club: jugador, recepcion o admin (guardado para enseñar MASTER al gestor). */
+    val role: String get() = if (::sp.isInitialized) sp.getString("rol", "jugador") ?: "jugador" else "jugador"
+    val isStaff: Boolean get() = loggedIn && (role == "admin" || role == "recepcion")
+
+    fun saveRole(r: String) {
+        if (::sp.isInitialized && r.isNotBlank()) sp.edit().putString("rol", r).apply()
+    }
+
+    fun refreshRole(): String {
+        val r = rpc("mi_rol").trim().trim('"').ifBlank { "jugador" }
+        sp.edit().putString("rol", r).apply()
+        return r
     }
 
     // ------------------------------------------------------------------ HTTP

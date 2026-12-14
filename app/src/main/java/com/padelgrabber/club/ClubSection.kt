@@ -1,10 +1,7 @@
 package com.padelgrabber.club
 
 import android.app.Activity
-import android.content.Intent
-import android.net.Uri
 import android.widget.LinearLayout
-import com.padelgrabber.util.Prefs
 import com.padelgrabber.util.Ui
 import com.padelgrabber.util.label
 import com.padelgrabber.util.title
@@ -54,26 +51,18 @@ object ClubSection {
                     head.row { chip("✉ ${s.unread} mensaje${if (s.unread > 1) "s" else ""} sin leer", primary = true) { ClubActivity.open(act, ClubActivity.MENSAJES) } }
                 }
                 if (s.rol == "admin" || s.rol == "recepcion") {
-                    head.row {
-                        chip("Panel del club") {
-                            val url = Prefs(act).webUrl.trimEnd('/') + "/admin/"
-                            try { act.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) {}
-                        }
-                    }
+                    head.row { chip("Abrir MASTER (gestión del club)") { MasterActivity.open(act) } }
                 }
             }
             fun go(s: String): () -> Unit = { ClubActivity.open(act, s) }
             tiles(listOf(
+                Triple("Partidas abiertas", "Apúntate a una partida de tu nivel", go(ClubActivity.ABIERTAS)),
                 Triple("Reservar pista", "Elige día, pista y hora", go(ClubActivity.RESERVAR)),
-                Triple("Partidas abiertas", "Apúntate o crea una", go(ClubActivity.ABIERTAS)),
-                Triple("Mis reservas", "Próximas y anteriores", go(ClubActivity.MIS_RESERVAS)),
-                Triple("Calendario", "Tus próximos 30 días", go(ClubActivity.CALENDARIO)),
-                Triple("Monedero", "Saldo y movimientos", go(ClubActivity.MONEDERO)),
-                Triple("Bonos y cuotas", "Bonos, socio y precios", go(ClubActivity.BONOS)),
-                Triple("Mensajes", "Del club y para el club", go(ClubActivity.MENSAJES)),
-                Triple("Noticias", "Lo último del club", go(ClubActivity.NOTICIAS)),
-                Triple("Promociones", "Ofertas y códigos", go(ClubActivity.PROMOS)),
-                Triple("Mi nivel", "Nivel y escala", go(ClubActivity.NIVEL))
+                Triple("Mis partidas", "Próximas (cambiar o borrar) y anteriores", go(ClubActivity.MIS_RESERVAS)),
+                Triple("Mensajes", "Con el club y con otros jugadores", go(ClubActivity.MENSAJES)),
+                Triple("Saldo y bonos", "Tu monedero, bonos y cuota", go(ClubActivity.MONEDERO)),
+                Triple("Mi nivel", "Tu nivel y su historial", go(ClubActivity.NIVEL)),
+                Triple("Noticias", "Novedades y promociones del club", go(ClubActivity.NOTICIAS))
             ))
         }
     }
@@ -84,6 +73,7 @@ object ClubSection {
         val uid = ClubApi.userId ?: throw ClubError("Tienes que iniciar sesión")
         val q = ClubApi.q(uid)
         val p = ClubApi.first("profiles?select=nombre,nivel,rol&id=eq.$q") ?: throw ClubError("No se encuentra tu perfil")
+        ClubApi.saveRole(p.optString("rol"))
         val saldo = ClubApi.first("monederos?select=saldo&user_id=eq.$q")?.optDouble("saldo") ?: 0.0
         val now = ZonedDateTime.now(Fmt.zone)
         val next = objs(ClubApi.list("reserva_jugadores?select=reservas(inicio,estado,pistas(nombre))&user_id=eq.$q"))
