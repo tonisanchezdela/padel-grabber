@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Padel Grabber · Panel del club</title>
+<meta name="robots" content="noindex">
+<script src="../config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+  :root { --navy:#0B1D33; --navy2:#132B4A; --navy3:#1D3A60; --lime:#C6FF00; --grey:#9FB3C8; --red:#FF3B30; --ok:#2ecc71; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--navy); color:#fff; font-family:"Roboto Condensed","Arial Narrow",system-ui,sans-serif; font-size:15px; }
+  a { color:var(--lime); }
+  header { position:sticky; top:0; z-index:5; background:rgba(11,29,51,.97); border-bottom:1px solid var(--navy3); }
+  .bar { display:flex; align-items:center; gap:12px; padding:10px 16px; flex-wrap:wrap; }
+  .ball { width:26px; height:26px; border-radius:50%; background:var(--lime); position:relative; overflow:hidden; flex:none; }
+  .ball:before,.ball:after { content:""; position:absolute; top:3px; width:18px; height:20px; border:2px solid #fff; border-radius:50%; }
+  .ball:before { left:-12px; } .ball:after { right:-12px; }
+  .brand { font-weight:800; font-size:19px; } .brand b { color:var(--lime); }
+  .who { margin-left:auto; color:var(--grey); }
+  nav { display:flex; gap:4px; padding:0 12px 8px; overflow-x:auto; }
+  nav button { background:none; border:0; color:var(--grey); font:inherit; font-weight:800; padding:8px 12px; border-radius:10px; cursor:pointer; white-space:nowrap; }
+  nav button.on { background:var(--lime); color:var(--navy); }
+  main { max-width:1200px; margin:0 auto; padding:16px; }
+  h2 { margin:6px 0 12px; font-size:24px; }
+  h3 { margin:18px 0 8px; font-size:17px; color:var(--grey); text-transform:uppercase; letter-spacing:.4px; }
+  .card { background:var(--navy2); border:1px solid var(--navy3); border-radius:14px; padding:14px 16px; margin-bottom:12px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .grid2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:12px; }
+  input, select, textarea { font:inherit; padding:9px 11px; border-radius:9px; border:1px solid var(--navy3); background:var(--navy); color:#fff; }
+  textarea { width:100%; min-height:90px; }
+  label { color:var(--grey); font-size:13px; display:block; margin:8px 0 3px; }
+  .btn { font:inherit; font-weight:800; border:0; border-radius:9px; padding:9px 14px; background:var(--navy3); color:#fff; cursor:pointer; }
+  .btn.lime { background:var(--lime); color:var(--navy); }
+  .btn.red { background:var(--red); }
+  .btn.small { padding:5px 10px; font-size:13px; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { padding:8px 8px; border-bottom:1px solid var(--navy3); text-align:left; vertical-align:top; }
+  th { color:var(--grey); font-size:13px; font-weight:700; }
+  tr.click { cursor:pointer; } tr.click:hover { background:var(--navy3); }
+  .muted { color:var(--grey); }
+  .pill { display:inline-block; padding:2px 8px; border-radius:10px; font-size:12px; font-weight:800; background:var(--navy3); }
+  .pill.lime { background:var(--lime); color:var(--navy); } .pill.red { background:var(--red); }
+  .neg { color:#FF7A6B; } .pos { color:var(--lime); }
+  .slots td { text-align:center; padding:4px; }
+  .slot { border-radius:8px; padding:7px 4px; font-size:13px; cursor:pointer; min-width:110px; }
+  .slot.free { background:rgba(198,255,0,.12); color:var(--lime); border:1px dashed rgba(198,255,0,.5); }
+  .slot.priv { background:#1f6feb; } .slot.open { background:#8957e5; } .slot.block { background:#6e7681; }
+  .slot.past { opacity:.35; cursor:default; }
+  .modal { position:fixed; inset:0; background:rgba(0,0,0,.7); display:none; align-items:flex-start; justify-content:center; z-index:20; padding:40px 12px; overflow:auto; }
+  .modal.on { display:flex; }
+  .modal .box { background:var(--navy2); border:1px solid var(--navy3); border-radius:16px; padding:18px; width:min(560px,100%); }
+  .toast { position:fixed; bottom:18px; left:50%; transform:translateX(-50%); background:var(--lime); color:var(--navy); font-weight:800; padding:10px 16px; border-radius:12px; display:none; z-index:30; }
+  .toast.err { background:var(--red); color:#fff; }
+  .login { max-width:420px; margin:60px auto; }
+  .big { font-size:30px; font-weight:800; }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <div class="ball"></div>
+    <div class="brand">PADEL <b>GRABBER</b> · Panel del club</div>
+    <div class="who" id="who"></div>
+  </div>
+  <nav id="nav"></nav>
+</header>
+<main id="app"></main>
+<div class="modal" id="modal"><div class="box" id="modalBox"></div></div>
+<div class="toast" id="toast"></div>
+
+<script>
+(function () {
+  var cfg = window.PG_CONFIG || {};
+  var sb = window.supabase.createClient(cfg.supabaseUrl, cfg.anonKey);
+  var app = document.getElementById('app');
+  var me = null, club = null, tab = 'reservas';
+  var TABS = [
+    ['reservas', 'Reservas'], ['abiertas', 'Partidas abiertas'], ['socios', 'Socios'], ['mensajes', 'Mensajes'],
+    ['correos', 'Correos'], ['noticias', 'Noticias'], ['promos', 'Promociones'], ['catalogo', 'Pistas y precios'],
+    ['caja', 'Caja'], ['club', 'Club']
+  ];
+
+  // ---------------------------------------------------------------- utilidades
+  function esc(s) { var d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
+  function eur(v) { return Number(v || 0).toLocaleString('es-ES', { style: 'currency', currency: 'EUR' }); }
+  function toast(msg, err) {
+    var t = document.getElementById('toast'); t.textContent = msg; t.className = 'toast' + (err ? ' err' : '');
+    t.style.display = 'block'; clearTimeout(t._t); t._t = setTimeout(function () { t.style.display = 'none'; }, 3500);
+  }
+  function fail(e) { toast((e && (e.message || e.error_description)) || String(e), true); }
+  function q(r) { if (r.error) throw r.error; return r.data; }
+  function modal(html) { document.getElementById('modalBox').innerHTML = html; document.getElementById('modal').classList.add('on'); }
+  function closeModal() { document.getElementById('modal').classList.remove('on'); }
+  document.getElementById('modal').addEventListener('click', function (e) { if (e.target.id === 'modal') closeModal(); });
+  function val(id) { var el = document.getElementById(id); return el ? el.value : ''; }
+  function fdate(s) { var d = new Date(s); return d.toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric', month: 'short' }); }
+  function fhour(s) { var d = new Date(s); return d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }); }
+  function fdt(s) { return fdate(s) + ' ' + fhour(s); }
+  function isStaff() { return me && (me.rol === 'admin' || me.rol === 'recepcion'); }
+  function isAdmin() { return me && me.rol === 'admin'; }
+  function rpc(name, params) { return sb.rpc(name, params).then(q); }
+
+  // ---------------------------------------------------------------- entrada
+  function showLogin(msg) {
+    document.getElementById('nav').innerHTML = '';
+    document.getElementById('who').textContent = '';
+    app.innerHTML = '<div class="card login"><h2>Entrar</h2>' +
+      (msg ? '<p class="neg">' + esc(msg) + '</p>' : '') +
+      '<p class="muted">Usa la cuenta del club (la misma de la app). La primera persona registrada es la administradora.</p>' +
+      '<label>Correo</label><input id="le" type="email" style="width:100%">' +
+      '<label>Contraseña</label><input id="lp" type="password" style="width:100%">' +
+      '<p class="row"><button class="btn lime" id="lb">Entrar</button>' +
+      '<button class="btn" id="lr">Crear cuenta</button></p></div>';
+    document.getElementById('lb').onclick = function () {
+      sb.auth.signInWithPassword({ email: val('le').trim(), password: val('lp') }).then(function (r) {
+        if (r.error) return showLogin(r.error.message === 'Invalid login credentials' ? 'Correo o contraseña incorrectos' : r.error.message);
+        start();
+      });
+    };
+    document.getElementById('lr').onclick = function () {
+      var nombre = prompt('Tu nombre');
+      if (!nombre) return;
+      sb.auth.signUp({ email: val('le').trim(), password: val('lp'), options: { data: { nombre: nombre } } }).then(function (r) {
+        if (r.error) return showLogin(r.error.message);
+        if (r.data.session) start(); else showLogin('Te hemos enviado un correo para confirmar la cuenta. Después, entra.');
+      });
+    };
+  }
+
+  function start() {
+    sb.auth.getUser().then(function (r) {
+      var u = r.data && r.data.user;
+      if (!u) return showLogin();
+      return sb.from('profiles').select('*').eq('id', u.id).single().then(q).then(function (p) {
+        me = p;
+        if (!isStaff()) return showLogin('Tu cuenta no tiene permisos del club. Pide a la administración que te dé el rol de recepción.');
+        return sb.from('clubs').select('*').eq('id', p.club_id).single().then(q).then(function (c) {
+          club = c;
+          document.getElementById('who').innerHTML = esc(club.nombre) + ' · ' + esc(me.nombre) + ' (' + esc(me.rol) + ') · <a href="#" id="out">Salir</a>';
+          document.getElementById('out').onclick = function (e) { e.preventDefault(); sb.auth.signOut().then(function () { showLogin(); }); };
+          drawNav(); go(tab);
+        });
+      });
+    }).catch(function (e) { showLogin(e.message); });
+  }
+
+  function drawNav() {
+    var n = document.getElementById('nav');
+    n.innerHTML = TABS.filter(function (t) { return isAdmin() || ['catalogo', 'club'].indexOf(t[0]) < 0; })
+      .map(function (t) { return '<button data-t="' + t[0] + '"' + (t[0] === tab ? ' class="on"' : '') + '>' + t[1] + '</button>'; }).join('');
+    n.onclick = function (e) { var b = e.target.closest('button'); if (b) go(b.getAttribute('data-t')); };
+  }
+
+  function go(t) {
+    tab = t; drawNav();
+    app.onclick = null;
+    app.innerHTML = '<p class="muted">Cargando…</p>';
+    var f = { reservas: reservas, abiertas: abiertas, socios: socios, mensajes: mensajes, correos: correos, noticias: noticias,
+      promos: promos, catalogo: catalogo, caja: caja, club: clubData }[t];
+    Promise.resolve().then(f).catch(function (e) { app.innerHTML = '<p class="neg">' + esc(e.message || e) + '</p>'; });
+  }
+
+  // ---------------------------------------------------------------- jugadores (caché)
+  var players = null;
+  function loadPlayers(force) {
+    if (players && !force) return Promise.resolve(players);
+    return Promise.all([
+      sb.from('profiles').select('*').eq('club_id', club.id).order('nombre').then(q),
+      sb.from('monederos').select('user_id,saldo').eq('club_id', club.id).then(q),
+      sb.from('cuotas_usuario').select('user_id,hasta').eq('club_id', club.id).gte('hasta', new Date().toISOString().slice(0, 10)).then(q)
+    ]).then(function (r) {
+      var saldo = {}, socio = {};
+      r[1].forEach(function (m) { saldo[m.user_id] = Number(m.saldo); });
+      r[2].forEach(function (c) { socio[c.user_id] = c.hasta; });
+      players = r[0].map(function (p) { p.saldo = saldo[p.id] || 0; p.socioHasta = socio[p.id] || null; return p; });
+      return players;
+    });
+  }
+  function playerName(id) { var p = (players || []).find(function (x) { return x.id === id; }); return p ? p.nombre : '—'; }
+  function playerOptions(sel) {
+    return (players || []).map(function (p) { return '<option value="' + p.id + '"' + (p.id === sel ? ' selected' : '') + '>' + esc(p.nombre + ' · ' + (p.email || '')) + '</option>'; }).join('');
+  }
+
+  // ---------------------------------------------------------------- RESERVAS
+  var day = new Date().toISOString().slice(0, 10);
+  function reservas() {
+    var start = new Date(day + 'T00:00:00'), end = new Date(start.getTime() + 86400000);
+    return Promise.all([
+      sb.from('pistas').select('*').eq('club_id', club.id).eq('activa', true).order('orden').then(q),
+      sb.from('reservas').select('*, reserva_jugadores(user_id,importe,pagado_con)').eq('club_id', club.id).eq('estado', 'confirmada')
+        .lt('inicio', end.toISOString()).gt('fin', start.toISOString()).then(q),
+      loadPlayers()
+    ]).then(function (r) {
+      var pistas = r[0], res = r[1];
+      var dur = club.duracion_min, slots = [];
+      var t = new Date(day + 'T' + club.abre), close = new Date(day + 'T' + club.cierra);
+      while (t.getTime() + dur * 60000 <= close.getTime()) { slots.push(new Date(t)); t = new Date(t.getTime() + dur * 60000); }
+      var html = '<h2>Reservas</h2><div class="row"><button class="btn" id="dprev">◀</button><input type="date" id="dsel" value="' + day + '">' +
+        '<button class="btn" id="dnext">▶</button><button class="btn" id="dtoday">Hoy</button>' +
+        '<span class="muted">Turnos de ' + dur + ' min. Verde: libre · Azul: privada · Morado: partida abierta · Gris: bloqueo</span></div>';
+      html += '<div class="card" style="overflow-x:auto;margin-top:12px"><table class="slots"><tr><th>Hora</th>' +
+        pistas.map(function (p) { return '<th>' + esc(p.nombre) + '</th>'; }).join('') + '</tr>';
+      var now = Date.now();
+      slots.forEach(function (s) {
+        var e = new Date(s.getTime() + dur * 60000);
+        html += '<tr><td class="muted">' + fhour(s) + '</td>';
+        pistas.forEach(function (p) {
+          var b = res.find(function (x) { return x.pista_id === p.id && new Date(x.inicio) < e && new Date(x.fin) > s; });
+          if (b) {
+            var cls = b.tipo === 'abierta' ? 'open' : b.tipo === 'bloqueo' ? 'block' : 'priv';
+            var who = b.tipo === 'bloqueo' ? (b.notas || 'Bloqueo') : playerName(b.creada_por);
+            var extra = b.tipo === 'abierta' ? ' · ' + b.reserva_jugadores.length + '/' + b.plazas : '';
+            html += '<td><div class="slot ' + cls + '" data-r="' + b.id + '">' + esc(who) + extra + '</div></td>';
+          } else {
+            html += '<td><div class="slot free' + (s.getTime() < now ? ' past' : '') + '" data-p="' + p.id + '" data-s="' + s.toISOString() + '">Libre</div></td>';
+          }
+        });
+        html += '</tr>';
+      });
+      html += '</table></div>';
+      app.innerHTML = html;
+      document.getElementById('dsel').onchange = function () { day = this.value; go('reservas'); };
+      document.getElementById('dprev').onclick = function () { day = shiftDay(day, -1); go('reservas'); };
+      document.getElementById('dnext').onclick = function () { day = shiftDay(day, 1); go('reservas'); };
+      document.getElementById('dtoday').onclick = function () { day = new Date().toISOString().slice(0, 10); go('reservas'); };
+      app.querySelector('table').onclick = function (ev) {
+        var el = ev.target.closest('.slot'); if (!el || el.classList.contains('past')) return;
+        if (el.dataset.r) showBooking(res.find(function (x) { return x.id === el.dataset.r; }), pistas);
+        else newBooking(el.dataset.p, el.dataset.s, pistas);
+      };
+    });
+  }
+  function shiftDay(d, n) { var x = new Date(d + 'T12:00:00'); x.setDate(x.getDate() + n); return x.toISOString().slice(0, 10); }
+
+  function newBooking(pista, inicio, pistas) {
+    var p = pistas.find(function (x) { return x.id === pista; });
+    modal('<h2>' + esc(p.nombre) + ' · ' + fdt(inicio) + '</h2>' +
+      '<label>Tipo</label><select id="bt"><option value="privada">Reserva privada para un socio</option><option value="abierta">Partida abierta (la crea un socio)</option><option value="bloqueo">Bloquear la pista (clases, torneo, mantenimiento…)</option></select>' +
+      '<div id="bwho"><label>Jugador</label><select id="bu" style="width:100%">' + playerOptions() + '</select>' +
+      '<label>Pago</label><select id="bp"><option value="recepcion">En recepción</option><option value="monedero">Con su monedero</option><option value="bono">Con su bono</option></select></div>' +
+      '<label>Notas</label><input id="bn" style="width:100%" placeholder="Opcional">' +
+      '<p class="row"><button class="btn lime" id="bok">Guardar</button><button class="btn" id="bx">Cerrar</button></p>');
+    document.getElementById('bt').onchange = function () { document.getElementById('bwho').style.display = this.value === 'bloqueo' ? 'none' : 'block'; };
+    document.getElementById('bx').onclick = closeModal;
+    document.getElementById('bok').onclick = function () {
+      var tipo = val('bt');
+      var params = { p_pista: pista, p_inicio: inicio, p_tipo: tipo, p_notas: val('bn') || null };
+      if (tipo !== 'bloqueo') { params.p_para = val('bu'); params.p_pago = val('bp'); }
+      rpc('reservar', params).then(function () { closeModal(); toast('Guardado'); go('reservas'); }).catch(fail);
+    };
+  }
+
+  function showBooking(b, pistas) {
+    var p = pistas.find(function (x) { return x.id === b.pista_id; });
+    var jug = b.reserva_jugadores.map(function (j) {
+      return '<li>' + esc(playerName(j.user_id)) + ' · ' + (j.pagado_con === 'monedero' ? eur(j.importe) : esc(j.pagado_con)) + '</li>';
+    }).join('');
+    modal('<h2>' + esc(p ? p.nombre : 'Pista') + ' · ' + fdt(b.inicio) + '</h2>' +
+      '<p><span class="pill">' + esc(b.tipo) + '</span> Precio pista: ' + eur(b.precio) + '</p>' +
+      (b.notas ? '<p class="muted">' + esc(b.notas) + '</p>' : '') +
+      (jug ? '<ul>' + jug + '</ul>' : '') +
+      '<p class="row"><button class="btn red" id="bc">Cancelar reserva (devuelve el dinero)</button><button class="btn" id="bx">Cerrar</button></p>');
+    document.getElementById('bx').onclick = closeModal;
+    document.getElementById('bc').onclick = function () {
+      if (!confirm('¿Cancelar esta reserva?')) return;
+      rpc('cancelar_reserva', { p_reserva: b.id }).then(function (m) { closeModal(); toast(m); go(tab); }).catch(fail);
+    };
+  }
+
+  // ---------------------------------------------------------------- PARTIDAS ABIERTAS
+  function abiertas() {
+    return Promise.all([
+      sb.from('reservas').select('*, pistas(nombre), reserva_jugadores(user_id)').eq('club_id', club.id).eq('tipo', 'abierta')
+        .eq('estado', 'confirmada').gte('inicio', new Date().toISOString()).order('inicio').then(q),
+      loadPlayers()
+    ]).then(function (r) {
+      var html = '<h2>Partidas abiertas</h2>';
+      if (!r[0].length) html += '<p class="muted">No hay partidas abiertas.</p>';
+      html += '<div class="grid2">' + r[0].map(function (b) {
+        return '<div class="card"><b>' + fdt(b.inicio) + '</b> · ' + esc(b.pistas ? b.pistas.nombre : '') +
+          '<div class="muted">Nivel ' + (b.nivel_min != null ? b.nivel_min : '0') + '–' + (b.nivel_max != null ? b.nivel_max : '7') + ' · ' + eur(b.precio / b.plazas) + ' por jugador</div>' +
+          '<p><span class="pill ' + (b.reserva_jugadores.length >= b.plazas ? '' : 'lime') + '">' + b.reserva_jugadores.length + '/' + b.plazas + '</span> ' +
+          b.reserva_jugadores.map(function (j) { return esc(playerName(j.user_id)); }).join(', ') + '</p>' +
+          '<button class="btn small red" data-c="' + b.id + '">Cancelar</button></div>';
+      }).join('') + '</div>';
+      app.innerHTML = html;
+      app.onclick = function (e) {
+        var b = e.target.closest('[data-c]'); if (!b) return;
+        if (!confirm('¿Cancelar la partida y devolver el dinero?')) return;
+        rpc('cancelar_reserva', { p_reserva: b.dataset.c }).then(function (m) { toast(m); go('abiertas'); }).catch(fail);
+      };
+    });
+  }
+
+  // ---------------------------------------------------------------- SOCIOS
+  function socios() {
+    return loadPlayers(true).then(function (list) {
+      var html = '<h2>Socios y jugadores</h2><div class="row"><input id="sq" placeholder="Buscar por nombre o correo" style="flex:1;min-width:220px">' +
+        '<span class="muted">' + list.length + ' personas</span></div>' +
+        '<div class="card" style="margin-top:12px;overflow-x:auto"><table><thead><tr><th>Nombre</th><th>Correo</th><th>Nivel</th><th>Saldo</th><th>Socio</th><th>Rol</th></tr></thead><tbody id="st"></tbody></table></div>';
+      app.innerHTML = html;
+      function draw() {
+        var f = val('sq').toLowerCase();
+        document.getElementById('st').innerHTML = list.filter(function (p) {
+          return !f || (p.nombre + ' ' + (p.email || '')).toLowerCase().indexOf(f) >= 0;
+        }).map(function (p) {
+          return '<tr class="click" data-u="' + p.id + '"><td><b>' + esc(p.nombre) + '</b></td><td class="muted">' + esc(p.email || '') + '</td><td>' + p.nivel +
+            '</td><td class="' + (p.saldo < 0 ? 'neg' : 'pos') + '">' + eur(p.saldo) + '</td><td>' + (p.socioHasta ? '<span class="pill lime">hasta ' + p.socioHasta + '</span>' : '—') +
+            '</td><td>' + (p.rol === 'jugador' ? '' : '<span class="pill">' + esc(p.rol) + '</span>') + '</td></tr>';
+        }).join('');
+      }
+      draw();
+      document.getElementById('sq').oninput = draw;
+      document.getElementById('st').onclick = function (e) { var tr = e.target.closest('tr'); if (tr) member(tr.dataset.u); };
+    });
+  }
+
+  function member(id) {
+    var p = players.find(function (x) { return x.id === id; });
+    Promise.all([
+      sb.from('movimientos').select('*').eq('user_id', id).order('creado', { ascending: false }).limit(15).then(q),
+      sb.from('bonos_usuario').select('*').eq('user_id', id).gt('restantes', 0).then(q),
+      sb.from('bonos').select('*').eq('club_id', club.id).eq('activo', true).then(q),
+      sb.from('cuotas').select('*').eq('club_id', club.id).eq('activo', true).then(q)
+    ]).then(function (r) {
+      var movs = r[0], bon = r[1], cat = r[2], cuo = r[3];
+      modal('<h2>' + esc(p.nombre) + '</h2><p class="muted">' + esc(p.email || '') + ' · nivel ' + p.nivel + ' · ' + esc(p.rol) + '</p>' +
+        '<div class="big ' + (p.saldo < 0 ? 'neg' : 'pos') + '">' + eur(p.saldo) + '</div>' +
+        '<h3>Recargar o ajustar saldo</h3><div class="row"><input id="mi" type="number" step="0.01" placeholder="Importe (negativo para descontar)" style="flex:1">' +
+        '<input id="mc" placeholder="Concepto" style="flex:1"><button class="btn lime" id="mrec">Aplicar</button></div>' +
+        '<h3>Vender bono</h3><div class="row"><select id="mb">' + cat.map(function (b) { return '<option value="' + b.id + '">' + esc(b.nombre) + ' · ' + eur(b.precio) + '</option>'; }).join('') +
+        '</select><select id="mbp"><option value="recepcion">Pagado en recepción</option><option value="monedero">Con su monedero</option></select><button class="btn" id="mbok">Vender</button></div>' +
+        (bon.length ? '<p class="muted">Bonos activos: ' + bon.map(function (b) { return esc(b.nombre) + ' (' + b.restantes + '/' + b.sesiones + ', caduca ' + b.caduca + ')'; }).join(' · ') + '</p>' : '') +
+        '<h3>Cuota de socio</h3><div class="row"><select id="mq">' + cuo.map(function (c) { return '<option value="' + c.id + '">' + esc(c.nombre) + ' · ' + eur(c.importe) + '</option>'; }).join('') +
+        '</select><select id="mqp"><option value="recepcion">Pagado en recepción</option><option value="monedero">Con su monedero</option></select><button class="btn" id="mqok">Cobrar</button></div>' +
+        '<p class="muted">' + (p.socioHasta ? 'Socio hasta el ' + p.socioHasta : 'Ahora no es socio') + '</p>' +
+        '<h3>Nivel</h3><div class="row"><input id="mn" type="number" step="0.25" min="0" max="7" value="' + p.nivel + '" style="width:110px"><input id="mnm" placeholder="Motivo" style="flex:1"><button class="btn" id="mnok">Guardar nivel</button></div>' +
+        (isAdmin() ? '<h3>Rol</h3><div class="row"><select id="mr"><option value="jugador">Jugador</option><option value="recepcion">Recepción</option><option value="admin">Administración</option></select><button class="btn" id="mrok">Cambiar rol</button></div>' : '') +
+        '<h3>Últimos movimientos</h3><table>' + movs.map(function (m) {
+          return '<tr><td class="muted">' + fdt(m.creado) + '</td><td>' + esc(m.concepto || m.tipo) + '</td><td class="' + (m.importe < 0 ? 'neg' : 'pos') + '">' + eur(m.importe) + '</td></tr>';
+        }).join('') + '</table>' +
+        '<p class="row"><button class="btn" id="mx">Cerrar</button></p>');
+      if (isAdmin()) document.getElementById('mr').value = p.rol;
+      document.getElementById('mx').onclick = closeModal;
+      function done(msg) { toast(msg); closeModal(); players = null; go(tab); }
+      document.getElementById('mrec').onclick = function () {
+        var imp = parseFloat(val('mi').replace(',', '.'));
+        if (!imp) return toast('Escribe un importe', true);
+        rpc('recargar', { p_user: id, p_importe: imp, p_concepto: val('mc') || null }).then(function (s) { done('Nuevo saldo: ' + eur(s)); }).catch(fail);
+      };
+      document.getElementById('mbok').onclick = function () {
+        rpc('comprar_bono', { p_bono: val('mb'), p_user: id, p_pago: val('mbp') }).then(function () { done('Bono vendido'); }).catch(fail);
+      };
+      document.getElementById('mqok').onclick = function () {
+        rpc('pagar_cuota', { p_cuota: val('mq'), p_user: id, p_pago: val('mqp') }).then(function (h) { done('Socio hasta el ' + h); }).catch(fail);
+      };
+      document.getElementById('mnok').onclick = function () {
+        rpc('cambiar_nivel', { p_user: id, p_nivel: parseFloat(val('mn')), p_motivo: val('mnm') || null }).then(function () { done('Nivel guardado'); }).catch(fail);
+      };
+      if (isAdmin()) document.getElementById('mrok').onclick = function () {
+        rpc('cambiar_rol', { p_user: id, p_rol: val('mr') }).then(function () { done('Rol cambiado'); }).catch(fail);
+      };
+    }).catch(fail);
+  }
+
+  // ---------------------------------------------------------------- MENSAJES
+  function mensajes() {
+    return Promise.all([
+      sb.from('mensajes').select('*').eq('club_id', club.id).order('creado', { ascending: false }).limit(100).then(q),
+      loadPlayers()
+    ]).then(function (r) {
+      var html = '<h2>Mensajes</h2><div class="card"><h3 style="margin-top:0">Enviar</h3>' +
+        '<label>Para</label><select id="xp" style="width:100%"><option value="">Todos los jugadores (multimensaje)</option>' + playerOptions() + '</select>' +
+        '<label>Asunto</label><input id="xa" style="width:100%"><label>Mensaje</label><textarea id="xt"></textarea>' +
+        '<p><button class="btn lime" id="xs">Enviar</button></p></div><h3>Recibidos y enviados</h3>';
+      html += r[0].map(function (m) {
+        var fromPlayer = !m.a_todos && !m.para;
+        var to = m.a_todos ? 'A todos' : (m.para ? 'Para ' + esc(playerName(m.para)) : 'Al club');
+        return '<div class="card"><div class="row"><b>' + esc(m.asunto || '(sin asunto)') + '</b>' + (fromPlayer ? '<span class="pill lime">de un jugador</span>' : '') +
+          '<span class="muted" style="margin-left:auto">' + fdt(m.creado) + '</span></div>' +
+          '<div class="muted">De ' + esc(m.de_nombre || '—') + ' · ' + to + '</div><p style="white-space:pre-wrap">' + esc(m.texto) + '</p>' +
+          (fromPlayer && m.de ? '<button class="btn small" data-reply="' + m.de + '" data-subj="' + esc(m.asunto) + '">Responder</button> ' : '') +
+          '<button class="btn small red" data-del="' + m.id + '">Borrar</button></div>';
+      }).join('');
+      app.innerHTML = html;
+      document.getElementById('xs').onclick = function () {
+        var to = val('xp');
+        rpc('enviar_mensaje', { p_asunto: val('xa'), p_texto: val('xt'), p_para: to || null, p_a_todos: !to })
+          .then(function () { toast('Enviado'); go('mensajes'); }).catch(fail);
+      };
+      app.onclick = function (e) {
+        var rp = e.target.closest('[data-reply]');
+        if (rp) { document.getElementById('xp').value = rp.dataset.reply; document.getElementById('xa').value = 'Re: ' + rp.dataset.subj; window.scrollTo(0, 0); return; }
+        var d = e.target.closest('[data-del]');
+        if (d && confirm('¿Borrar el mensaje?')) sb.from('mensajes').delete().eq('id', d.dataset.del).then(q).then(function () { go('mensajes'); }).catch(fail);
+      };
+    });
+  }
+
+  // ---------------------------------------------------------------- CORREOS
+  function correos() {
+    return loadPlayers(true).then(function (list) {
+      app.innerHTML = '<h2>Correos</h2><div class="card"><label>Destinatarios</label><select id="cg">' +
+        '<option value="todos">Todos</option><option value="socios">Solo socios</option><option value="nosocios">No socios</option><option value="nivel">Por nivel</option></select> ' +
+        '<span id="cnv" style="display:none">de <input id="cn1" type="number" step="0.5" value="2" style="width:80px"> a <input id="cn2" type="number" step="0.5" value="4" style="width:80px"></span>' +
+        '<p id="cc" class="muted"></p><textarea id="cl" readonly></textarea>' +
+        '<p class="row"><button class="btn lime" id="cmail">Abrir mi correo (en copia oculta)</button><button class="btn" id="ccopy">Copiar direcciones</button></p>' +
+        '<p class="muted">Se abre tu programa de correo con las direcciones en copia oculta (CCO). Si son muchas, copia las direcciones y pégalas.</p></div>';
+      function pick() {
+        var g = val('cg'), a = parseFloat(val('cn1')), b = parseFloat(val('cn2'));
+        document.getElementById('cnv').style.display = g === 'nivel' ? 'inline' : 'none';
+        var sel = list.filter(function (p) {
+          if (!p.email) return false;
+          if (g === 'socios') return !!p.socioHasta;
+          if (g === 'nosocios') return !p.socioHasta;
+          if (g === 'nivel') return p.nivel >= a && p.nivel <= b;
+          return true;
+        }).map(function (p) { return p.email; });
+        document.getElementById('cc').textContent = sel.length + ' direcciones';
+        document.getElementById('cl').value = sel.join(', ');
+        return sel;
+      }
+      pick();
+      ['cg', 'cn1', 'cn2'].forEach(function (id) { document.getElementById(id).oninput = pick; document.getElementById(id).onchange = pick; });
+      document.getElementById('cmail').onclick = function () { var s = pick(); location.href = 'mailto:?bcc=' + encodeURIComponent(s.join(',')) + '&subject=' + encodeURIComponent(club.nombre); };
+      document.getElementById('ccopy').onclick = function () {
+        var s = pick().join(', ');
+        (navigator.clipboard ? navigator.clipboard.writeText(s) : Promise.reject()).then(function () { toast('Copiadas'); })
+          .catch(function () { document.getElementById('cl').select(); document.execCommand('copy'); toast('Copiadas'); });
+      };
+    });
+  }
+
+  // ---------------------------------------------------------------- NOTICIAS
+  function noticias() {
+    return sb.from('noticias').select('*').eq('club_id', club.id).order('creado', { ascending: false }).then(q).then(function (list) {
+      app.innerHTML = '<h2>Noticias</h2><div class="card"><label>Título</label><input id="nt" style="width:100%"><label>Texto</label><textarea id="nx"></textarea>' +
+        '<label>Imagen (enlace, opcional)</label><input id="ni" style="width:100%"><p><button class="btn lime" id="ns">Publicar</button></p></div>' +
+        list.map(function (n) {
+          return '<div class="card"><div class="row"><b>' + esc(n.titulo) + '</b>' + (n.publicada ? '<span class="pill lime">publicada</span>' : '<span class="pill">oculta</span>') +
+            '<span class="muted" style="margin-left:auto">' + fdt(n.creado) + '</span></div><p style="white-space:pre-wrap">' + esc(n.texto) + '</p>' +
+            '<button class="btn small" data-tog="' + n.id + '" data-v="' + (!n.publicada) + '">' + (n.publicada ? 'Ocultar' : 'Publicar') + '</button> ' +
+            '<button class="btn small red" data-del="' + n.id + '">Borrar</button></div>';
+        }).join('');
+      document.getElementById('ns').onclick = function () {
+        if (!val('nt').trim()) return toast('Pon un título', true);
+        sb.from('noticias').insert({ club_id: club.id, titulo: val('nt'), texto: val('nx'), imagen_url: val('ni') || null }).then(q)
+          .then(function () { toast('Publicada'); go('noticias'); }).catch(fail);
+      };
+      app.onclick = function (e) {
+        var t = e.target.closest('[data-tog]');
+        if (t) return sb.from('noticias').update({ publicada: t.dataset.v === 'true' }).eq('id', t.dataset.tog).then(q).then(function () { go('noticias'); }).catch(fail);
+        var d = e.target.closest('[data-del]');
+        if (d && confirm('¿Borrar la noticia?')) sb.from('noticias').delete().eq('id', d.dataset.del).then(q).then(function () { go('noticias'); }).catch(fail);
+      };
+    });
+  }
+
+  // ---------------------------------------------------------------- PROMOCIONES
+  function promos() {
+    return sb.from('promociones').select('*').eq('club_id', club.id).order('creado', { ascending: false }).then(q).then(function (list) {
+      app.innerHTML = '<h2>Promociones</h2><div class="card"><label>Título</label><input id="pt" style="width:100%"><label>Texto</label><textarea id="px"></textarea>' +
+        '<div class="row"><div><label>Código (opcional)</label><input id="pc"></div><div><label>Desde</label><input id="pd" type="date"></div><div><label>Hasta</label><input id="ph" type="date"></div></div>' +
+        '<p><button class="btn lime" id="ps">Crear</button></p></div>' +
+        list.map(function (p) {
+          return '<div class="card"><div class="row"><b>' + esc(p.titulo) + '</b>' + (p.activa ? '<span class="pill lime">activa</span>' : '<span class="pill">parada</span>') +
+            (p.codigo ? '<span class="pill">' + esc(p.codigo) + '</span>' : '') + '<span class="muted" style="margin-left:auto">' + esc((p.desde || '') + ' → ' + (p.hasta || '')) + '</span></div>' +
+            '<p style="white-space:pre-wrap">' + esc(p.texto) + '</p><button class="btn small" data-tog="' + p.id + '" data-v="' + (!p.activa) + '">' + (p.activa ? 'Parar' : 'Activar') + '</button> ' +
+            '<button class="btn small red" data-del="' + p.id + '">Borrar</button></div>';
+        }).join('');
+      document.getElementById('ps').onclick = function () {
+        if (!val('pt').trim()) return toast('Pon un título', true);
+        sb.from('promociones').insert({ club_id: club.id, titulo: val('pt'), texto: val('px'), codigo: val('pc') || null, desde: val('pd') || null, hasta: val('ph') || null }).then(q)
+          .then(function () { toast('Creada'); go('promos'); }).catch(fail);
+      };
+      app.onclick = function (e) {
+        var t = e.target.closest('[data-tog]');
+        if (t) return sb.from('promociones').update({ activa: t.dataset.v === 'true' }).eq('id', t.dataset.tog).then(q).then(function () { go('promos'); }).catch(fail);
+        var d = e.target.closest('[data-del]');
+        if (d && confirm('¿Borrar la promoción?')) sb.from('promociones').delete().eq('id', d.dataset.del).then(q).then(function () { go('promos'); }).catch(fail);
+      };
+    });
+  }
+
+  // ---------------------------------------------------------------- PISTAS Y PRECIOS
+  var DIAS = ['', 'L', 'M', 'X', 'J', 'V', 'S', 'D'];
+  function catalogo() {
+    return Promise.all([
+      sb.from('pistas').select('*').eq('club_id', club.id).order('orden').then(q),
+      sb.from('tarifas').select('*').eq('club_id', club.id).order('desde').then(q),
+      sb.from('bonos').select('*').eq('club_id', club.id).order('precio').then(q),
+      sb.from('cuotas').select('*').eq('club_id', club.id).order('meses').then(q)
+    ]).then(function (r) {
+      var pistas = r[0], tarifas = r[1], bonos = r[2], cuotas = r[3];
+      var html = '<h2>Pistas y precios</h2><div class="grid2">';
+      html += '<div class="card"><h3 style="margin-top:0">Pistas</h3><table>' + pistas.map(function (p) {
+        return '<tr><td><b>' + esc(p.nombre) + '</b> <span class="muted">' + esc(p.tipo) + (p.cubierta ? ' · cubierta' : '') + '</span></td><td>' +
+          '<button class="btn small" data-t="pistas" data-id="' + p.id + '" data-f="activa" data-v="' + (!p.activa) + '">' + (p.activa ? 'Activa ✓' : 'Inactiva') + '</button></td></tr>';
+      }).join('') + '</table><div class="row" style="margin-top:8px"><input id="pn" placeholder="Nombre de la pista"><label style="display:inline"><input type="checkbox" id="pcu"> cubierta</label><button class="btn lime" id="padd">Añadir</button></div></div>';
+      html += '<div class="card"><h3 style="margin-top:0">Tarifas (precio de la pista entera por turno)</h3><table><tr><th>Nombre</th><th>Días</th><th>Horas</th><th>Precio</th><th>Socio</th><th></th></tr>' + tarifas.map(function (t) {
+        return '<tr><td>' + esc(t.nombre) + '</td><td>' + t.dias.map(function (d) { return DIAS[d]; }).join('') + '</td><td>' + t.desde.slice(0, 5) + '–' + t.hasta.slice(0, 5) +
+          '</td><td>' + eur(t.precio) + '</td><td>' + (t.precio_socio != null ? eur(t.precio_socio) : '—') + '</td><td><button class="btn small red" data-delt="tarifas" data-id="' + t.id + '">✕</button></td></tr>';
+      }).join('') + '</table><div class="row" style="margin-top:8px"><input id="tn" placeholder="Nombre" style="width:120px"><input id="td" value="1,2,3,4,5" title="1=lunes … 7=domingo" style="width:100px">' +
+        '<input id="t1" type="time" value="08:00"><input id="t2" type="time" value="17:00"><input id="tp" type="number" step="0.5" placeholder="Precio" style="width:90px">' +
+        '<input id="ts" type="number" step="0.5" placeholder="Socio" style="width:90px"><button class="btn lime" id="tadd">Añadir</button></div>' +
+        '<p class="muted">Días: 1 = lunes … 7 = domingo, separados por comas.</p></div>';
+      html += '<div class="card"><h3 style="margin-top:0">Bonos</h3><table>' + bonos.map(function (b) {
+        return '<tr><td><b>' + esc(b.nombre) + '</b></td><td>' + b.sesiones + ' sesiones</td><td>' + eur(b.precio) + '</td><td>' + b.validez_dias + ' días</td><td>' +
+          '<button class="btn small" data-t="bonos" data-id="' + b.id + '" data-f="activo" data-v="' + (!b.activo) + '">' + (b.activo ? 'A la venta ✓' : 'Retirado') + '</button></td></tr>';
+      }).join('') + '</table><div class="row" style="margin-top:8px"><input id="bn" placeholder="Nombre"><input id="bs" type="number" placeholder="Sesiones" style="width:90px">' +
+        '<input id="bpz" type="number" step="0.5" placeholder="Precio" style="width:90px"><input id="bv" type="number" value="90" title="Días de validez" style="width:80px"><button class="btn lime" id="badd">Añadir</button></div></div>';
+      html += '<div class="card"><h3 style="margin-top:0">Cuotas de socio</h3><table>' + cuotas.map(function (c) {
+        return '<tr><td><b>' + esc(c.nombre) + '</b></td><td>' + c.meses + ' meses</td><td>' + eur(c.importe) + '</td><td>' +
+          '<button class="btn small" data-t="cuotas" data-id="' + c.id + '" data-f="activo" data-v="' + (!c.activo) + '">' + (c.activo ? 'Activa ✓' : 'Retirada') + '</button></td></tr>';
+      }).join('') + '</table><div class="row" style="margin-top:8px"><input id="qn" placeholder="Nombre"><input id="qm" type="number" placeholder="Meses" style="width:80px">' +
+        '<input id="qi" type="number" step="0.5" placeholder="Importe" style="width:90px"><button class="btn lime" id="qadd">Añadir</button></div></div>';
+      html += '</div>';
+      app.innerHTML = html;
+      function reload() { go('catalogo'); }
+      document.getElementById('padd').onclick = function () {
+        if (!val('pn').trim()) return;
+        sb.from('pistas').insert({ club_id: club.id, nombre: val('pn'), cubierta: document.getElementById('pcu').checked, orden: pistas.length + 1 }).then(q).then(reload).catch(fail);
+      };
+      document.getElementById('tadd').onclick = function () {
+        var dias = val('td').split(',').map(function (x) { return parseInt(x, 10); }).filter(function (x) { return x >= 1 && x <= 7; });
+        sb.from('tarifas').insert({ club_id: club.id, nombre: val('tn') || 'Tarifa', dias: dias, desde: val('t1'), hasta: val('t2') === '00:00' ? '23:59:59' : val('t2'),
+          precio: parseFloat(val('tp')) || 0, precio_socio: val('ts') ? parseFloat(val('ts')) : null }).then(q).then(reload).catch(fail);
+      };
+      document.getElementById('badd').onclick = function () {
+        sb.from('bonos').insert({ club_id: club.id, nombre: val('bn') || 'Bono', sesiones: parseInt(val('bs'), 10) || 5, precio: parseFloat(val('bpz')) || 0, validez_dias: parseInt(val('bv'), 10) || 90 })
+          .then(q).then(reload).catch(fail);
+      };
+      document.getElementById('qadd').onclick = function () {
+        sb.from('cuotas').insert({ club_id: club.id, nombre: val('qn') || 'Cuota', meses: parseInt(val('qm'), 10) || 1, importe: parseFloat(val('qi')) || 0 }).then(q).then(reload).catch(fail);
+      };
+      app.onclick = function (e) {
+        var t = e.target.closest('[data-f]');
+        if (t) { var u = {}; u[t.dataset.f] = t.dataset.v === 'true'; return sb.from(t.dataset.t).update(u).eq('id', t.dataset.id).then(q).then(reload).catch(fail); }
+        var d = e.target.closest('[data-delt]');
+        if (d && confirm('¿Borrar?')) sb.from(d.dataset.delt).delete().eq('id', d.dataset.id).then(q).then(reload).catch(fail);
+      };
+    });
+  }
+
+  // ---------------------------------------------------------------- CAJA
+  var cajaDay = new Date().toISOString().slice(0, 10);
+  function caja() {
+    var s = new Date(cajaDay + 'T00:00:00'), e = new Date(s.getTime() + 86400000);
+    return Promise.all([
+      sb.from('movimientos').select('*').eq('club_id', club.id).gte('creado', s.toISOString()).lt('creado', e.toISOString()).order('creado', { ascending: false }).then(q),
+      loadPlayers()
+    ]).then(function (r) {
+      var movs = r[0], tot = {};
+      movs.forEach(function (m) { tot[m.tipo] = (tot[m.tipo] || 0) + Number(m.importe); });
+      app.innerHTML = '<h2>Caja</h2><div class="row"><input type="date" id="cd" value="' + cajaDay + '"></div>' +
+        '<div class="grid2" style="margin-top:12px">' + Object.keys(tot).map(function (k) {
+          return '<div class="card"><div class="muted">' + esc(k) + '</div><div class="big ' + (tot[k] < 0 ? 'neg' : 'pos') + '">' + eur(tot[k]) + '</div></div>';
+        }).join('') + '</div><p class="muted">Recargas = dinero cobrado en recepción. Reservas, bonos y cuotas aparecen en negativo porque se descuentan del monedero de cada jugador.</p>' +
+        '<div class="card"><table><tr><th>Hora</th><th>Jugador</th><th>Concepto</th><th>Importe</th><th>Saldo</th></tr>' + movs.map(function (m) {
+          return '<tr><td class="muted">' + fhour(m.creado) + '</td><td>' + esc(playerName(m.user_id)) + '</td><td>' + esc(m.concepto || m.tipo) +
+            '</td><td class="' + (m.importe < 0 ? 'neg' : 'pos') + '">' + eur(m.importe) + '</td><td class="muted">' + (m.saldo_despues != null ? eur(m.saldo_despues) : '') + '</td></tr>';
+        }).join('') + '</table></div>';
+      document.getElementById('cd').onchange = function () { cajaDay = this.value; go('caja'); };
+    });
+  }
+
+  // ---------------------------------------------------------------- CLUB
+  function clubData() {
+    var c = club;
+    app.innerHTML = '<h2>Datos del club</h2><div class="card grid2">' +
+      '<div><label>Nombre</label><input id="kn" value="' + esc(c.nombre) + '" style="width:100%"></div>' +
+      '<div><label>Dirección</label><input id="kd" value="' + esc(c.direccion || '') + '" style="width:100%"></div>' +
+      '<div><label>Teléfono</label><input id="kt" value="' + esc(c.telefono || '') + '" style="width:100%"></div>' +
+      '<div><label>Correo</label><input id="ke" value="' + esc(c.email || '') + '" style="width:100%"></div>' +
+      '<div><label>Abre</label><input id="ka" type="time" value="' + c.abre.slice(0, 5) + '"> <label style="display:inline">Cierra</label> <input id="kc" type="time" value="' + c.cierra.slice(0, 5) + '"></div>' +
+      '<div><label>Duración de cada turno (min)</label><input id="kdu" type="number" value="' + c.duracion_min + '" style="width:100px"></div>' +
+      '<div><label>Horas antes para cancelar con devolución</label><input id="kh" type="number" value="' + c.horas_cancelacion + '" style="width:100px"></div>' +
+      '<div><label><input type="checkbox" id="kneg"' + (c.permitir_saldo_negativo ? ' checked' : '') + '> Permitir reservar sin saldo (saldo negativo)</label></div>' +
+      '</div><p><button class="btn lime" id="ksave">Guardar</button></p>';
+    document.getElementById('ksave').onclick = function () {
+      var upd = { nombre: val('kn'), direccion: val('kd') || null, telefono: val('kt') || null, email: val('ke') || null, abre: val('ka'), cierra: val('kc'),
+        duracion_min: parseInt(val('kdu'), 10) || 90, horas_cancelacion: parseInt(val('kh'), 10) || 0, permitir_saldo_negativo: document.getElementById('kneg').checked };
+      sb.from('clubs').update(upd).eq('id', c.id).select().single().then(q).then(function (n) { club = n; toast('Guardado'); }).catch(fail);
+    };
+  }
+
+  // ---------------------------------------------------------------- arranque
+  if (!cfg.supabaseUrl || !cfg.anonKey) { app.innerHTML = '<p class="neg">Falta configurar config.js</p>'; return; }
+  sb.auth.getSession().then(function (r) { if (r.data && r.data.session) start(); else showLogin(); });
+})();
+</script>
+</body>
+</html>
