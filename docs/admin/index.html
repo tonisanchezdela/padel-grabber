@@ -63,6 +63,12 @@
   .tabs2 button.on { background:var(--lime); color:var(--navy); }
   .back { cursor:pointer; color:var(--lime); font-weight:800; margin-bottom:8px; display:inline-block; }
   ol.seats li { margin:4px 0; }
+  .launch { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px; margin:4px 0 18px; }
+  .launch button { background:var(--navy2); border:1px solid var(--navy3); color:#fff; border-radius:14px; padding:14px 10px; cursor:pointer;
+    font:inherit; font-weight:800; font-size:15px; display:flex; flex-direction:column; align-items:center; gap:6px; }
+  .launch button:hover { border-color:var(--lime); background:var(--navy3); }
+  .launch button i { font-style:normal; font-size:26px; line-height:1; }
+  .launch button small { color:var(--grey); font-weight:400; font-size:12px; }
 </style>
 </head>
 <body>
@@ -804,7 +810,14 @@
     ]).then(function (r) {
       var res = r[0] || {}, hoy = r[1], open = r[2].filter(function (b) { return b.reserva_jugadores.length < b.plazas; }), msgs = r[3];
       var nuevos = players.filter(function (p) { return p.creado && p.creado >= week; });
-      var html = '<h2>Hola, ' + esc(me.nombre || 'gestor') + '</h2><p class="muted">' + new Date().toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) + '</p>' +
+      var ICON = { reservas: ['📅', 'Pistas del día'], partidas: ['🎾', 'Histórico completo'], abiertas: ['🙋', 'Con plazas libres'], socios: ['👥', 'Fichas y datos'],
+        economia: ['💶', 'Caja y resumen'], pagos: ['💳', 'Cobros (ejemplo)'], mensajes: ['✉️', 'A uno o a todos'], correos: ['📧', 'Listas de correo'],
+        multimedia: ['🎬', 'Vídeos del club'], noticias: ['📰', 'Para los jugadores'], promos: ['🏷️', 'Ofertas y códigos'], catalogo: ['⚙️', 'Tarifas, bonos, cuotas'], club: ['🏟️', 'Horario y normas'] };
+      var launch = '<div class="launch" id="launch">' + TABS.filter(function (t) { return t[0] !== 'inicio' && (isAdmin() || ['catalogo', 'club'].indexOf(t[0]) < 0); }).map(function (t) {
+        var ic = ICON[t[0]] || ['•', ''];
+        return '<button data-go="' + t[0] + '"><i>' + ic[0] + '</i>' + esc(t[1]) + '<small>' + ic[1] + '</small></button>';
+      }).join('') + '</div>';
+      var html = '<h2>Hola, ' + esc(me.nombre || 'gestor') + '</h2><p class="muted">' + new Date().toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) + '</p>' + launch +
         '<div class="kpis"><div class="card"><div class="muted">Reservas hoy</div><div class="big">' + (res.reservas || 0) + '</div><div class="muted">' + (res.plazas || 0) + ' jugadores</div></div>' +
         '<div class="card"><div class="muted">Cobrado hoy</div><div class="big pos">' + eur(res.cobrado_recepcion) + '</div></div>' +
         '<div class="card"><div class="muted">Clientes</div><div class="big">' + players.length + '</div><div class="muted">' + nuevos.length + ' nuevos esta semana</div></div>' +
@@ -821,7 +834,10 @@
         '<p><button class="btn" id="im">Ir a Mensajería</button></p></div>';
       app.innerHTML = html;
       document.getElementById('im').onclick = function () { go('mensajes'); };
-      app.onclick = function (ev) { var tr = ev.target.closest('[data-r]'); if (tr) openBooking(tr.dataset.r); };
+      app.onclick = function (ev) {
+        var g = ev.target.closest('[data-go]'); if (g) { go(g.dataset.go); window.scrollTo(0, 0); return; }
+        var tr = ev.target.closest('[data-r]'); if (tr) openBooking(tr.dataset.r);
+      };
     });
   }
 
