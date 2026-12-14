@@ -43,6 +43,7 @@
         <activity android:name=".ui.MatchesActivity" />
         <activity android:name=".ui.MatchDetailActivity" />
         <activity android:name=".ui.SettingsActivity" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".club.ClubActivity" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".training.TrainingActivity" />
         <activity android:name=".training.GuideActivity" />
         <activity android:name=".training.VideoAnalysisActivity" />

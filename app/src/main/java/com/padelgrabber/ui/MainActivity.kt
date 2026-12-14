@@ -17,6 +17,9 @@ import androidx.activity.ComponentActivity
 import androidx.core.content.FileProvider
 import com.padelgrabber.R
 import com.padelgrabber.camera.CameraModeActivity
+import com.padelgrabber.club.ClubActivity
+import com.padelgrabber.club.ClubApi
+import com.padelgrabber.club.ClubSection
 import com.padelgrabber.match.Match
 import com.padelgrabber.match.MatchStore
 import com.padelgrabber.overlay.OverlayRenderer
@@ -159,14 +162,16 @@ class MainActivity : ComponentActivity() {
     // ------------------------------------------------------------------ PARTIDAS
 
     private fun partidas(): View = page {
-        title("Partidas")
+        ClubSection.fill(this@MainActivity, this)
+
+        title("Grabar partidos", 20f)
         label("Graba, emite en directo y resume tus partidos.")
         button("Grabar un partido", primary = true) { go(SetupActivity::class.java) }
         button("Cámara extra (otro ángulo)") { go(CameraModeActivity::class.java) }
         button("Ver un directo del club") { go(ViewerActivity::class.java) }
 
         val matches = MatchStore.list(this@MainActivity)
-        title("Últimos partidos", 20f)
+        title("Últimos partidos grabados", 20f)
         if (matches.isEmpty()) label("Todavía no has grabado ningún partido.")
         for (m in matches.take(5)) addView(MatchCard.view(this@MainActivity, m), lp(12))
         if (matches.size > 5) button("Ver todos los partidos (${matches.size})") { go(MatchesActivity::class.java) }
@@ -320,6 +325,21 @@ class MainActivity : ComponentActivity() {
         } else {
             val avg = strokes.map { it.optInt("score") }.average().toInt()
             label("${strokes.size} golpes analizados · nota media $avg/100", 16f, ResultCard.scoreColor(avg))
+        }
+
+        title("Cuenta del club", 20f)
+        ClubApi.init(ctx)
+        if (ClubApi.loggedIn) {
+            label("Has entrado como ${ClubApi.email ?: ""}", 15f, Ui.WHITE)
+            button("Mi nivel en el club") { ClubActivity.open(ctx, ClubActivity.NIVEL) }
+            button("Cerrar sesión") {
+                ClubApi.signOut()
+                Ui.toast(ctx, "Sesión cerrada")
+                showTab(3)
+            }
+        } else {
+            label("Entra para reservar, apuntarte a partidas y usar tu monedero.")
+            button("Entrar o crear cuenta", primary = true) { ClubActivity.open(ctx, ClubActivity.LOGIN) }
         }
 
         title("Más", 20f)
