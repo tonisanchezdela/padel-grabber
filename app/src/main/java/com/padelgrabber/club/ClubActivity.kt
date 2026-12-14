@@ -678,39 +678,26 @@ class ClubActivity : ComponentActivity() {
 
     // ================================================================== CLASIFICACIÓN
 
-    private var ligaSel: String? = null
-
     private fun clasificacion() {
         loading("Clasificación")
         bg({
             val me = loadMe()
             val ligas = objs(ClubApi.list("ligas?select=*&activa=eq.true&club_id=eq.${me.club.id}&order=orden"))
             val mia = ligas.firstOrNull { me.nivel >= it.optDouble("nivel_min") && (it.isNull("nivel_max") || me.nivel < it.optDouble("nivel_max")) }
-            val sel = ligas.firstOrNull { it.optString("id") == ligaSel } ?: mia ?: ligas.firstOrNull()
-            ligaSel = sel?.optString("id")
-            val rows = if (sel == null) emptyList() else objs(JSONArray(ClubApi.rpc("clasificacion", JSONObject().put("p_liga", sel.getString("id")))))
-            listOf(ligas, rows, listOfNotNull(mia))
-        }, failScreen("Clasificación")) { (ligas, rows, miaL) ->
-            val mia = miaL.firstOrNull()
+            val rows = if (mia == null) emptyList() else objs(JSONArray(ClubApi.rpc("clasificacion", JSONObject().put("p_liga", mia.getString("id")))))
+            Triple(me, mia, rows)
+        }, failScreen("Clasificación")) { (me, mia, rows) ->
             screen {
                 title("Clasificación")
-                label("Una liga por nivel. Ganar suma puntos en la liga de tu nivel; perder no puntúa.")
-                if (ligas.isEmpty()) { label("El club todavía no ha creado las ligas.", 15f, Ui.WHITE); return@screen }
-                val sc = HorizontalScrollView(context)
-                val chips = LinearLayout(context)
-                chips.orientation = LinearLayout.HORIZONTAL
-                sc.addView(chips)
-                addView(sc, lp(8))
-                for (l in ligas) {
-                    val id = l.getString("id")
-                    chips.chip(l.optString("nombre") + if (mia?.optString("id") == id) " ★" else "", primary = id == ligaSel) { ligaSel = id; clasificacion() }
-                }
+                if (mia == null) { label("Tu nivel (${String.format(Fmt.ES, "%.2f", me.nivel)}) todavía no tiene liga en el club.", 15f, Ui.WHITE); return@screen }
+                title("Liga ${mia.optString("nombre")}", 19f)
+                label("La liga de tu nivel (${String.format(Fmt.ES, "%.2f", me.nivel)}). Ganar suma puntos; perder no puntúa. Si cambias de nivel, pasas a otra liga.")
                 val yo = rows.firstOrNull { it.optString("user_id") == uid }
                 if (yo != null) card {
                     text("Tu puesto: ${yo.optInt("posicion")}º · ${yo.optInt("puntos")} puntos", 18f, Ui.LIME, bold = true)
                     text("${yo.optInt("jugados")} jugados · ${yo.optInt("ganados")} ganados · ${yo.optInt("perdidos")} perdidos", 14f, Ui.GREY)
                 }
-                if (rows.isEmpty()) label("Todavía no hay partidos puntuados en esta liga.")
+                if (rows.isEmpty()) label("Todavía no hay partidos puntuados en tu liga.")
                 else card {
                     text("#   Jugador · Pts · PJ · PG · PP", 13f, Ui.GREY, bold = true)
                     for (x in rows) {

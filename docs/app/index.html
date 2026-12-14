@@ -229,7 +229,7 @@
       var T = [['abiertas', '🙋', 'Partidas abiertas', 'Apúntate a una de tu nivel'], ['reservar', '📅', 'Reservar pista', 'Elige día, pista y hora'],
         ['mis', '🎾', 'Mis partidas', 'Próximas y anteriores'], ['mensajes', '✉️', 'Mensajes' + (unread ? ' (' + unread + ')' : ''), 'Con el club y jugadores'],
         ['saldo', '💶', 'Saldo y bonos', 'Monedero, bonos y cuota'], ['nivel', '📈', 'Mi nivel', 'Tu nivel y su historial'],
-        ['clasif', '🏆', 'Clasificación', 'Ligas por nivel'],
+        ['clasif', '🏆', 'Clasificación', 'La liga de tu nivel'],
         ['noticias', '📰', 'Noticias', 'Novedades y promociones']];
       app.innerHTML = '<h1>Hola, ' + esc((me.nombre || '').split(' ')[0] || 'jugador') + '</h1><p class="muted">' + esc(club.nombre) + '</p>' +
         '<div class="card"><div class="row" style="justify-content:space-between"><div><div class="muted">Saldo</div><div class="big ' + (saldo < 0 ? 'neg' : 'lime') + '">' + eur(saldo) + '</div></div>' +
@@ -718,29 +718,27 @@
     };
   }
 
-  // ------------------------------------------------------------ clasificación por ligas
-  var ligaSel = null;
+  // ------------------------------------------------------------ clasificación (solo la liga de tu nivel)
   function clasif() {
     return sb.from('ligas').select('*').eq('activa', true).order('orden').then(q).then(function (ligas) {
-      if (!ligas.length) { app.innerHTML = '<h1>Clasificación</h1><p class="muted">El club todavía no ha creado las ligas.</p>'; return; }
       var mia = ligas.find(function (l) { return me.nivel >= l.nivel_min && (l.nivel_max == null || me.nivel < l.nivel_max); });
-      if (!ligaSel || !ligas.some(function (l) { return l.id === ligaSel; })) ligaSel = (mia || ligas[0]).id;
-      return rpc('clasificacion', { p_liga: ligaSel }).then(function (rows) {
+      if (!mia) { app.innerHTML = '<h1>Clasificación</h1><p class="muted">Tu nivel (' + niv(me.nivel) + ') todavía no tiene liga en el club.</p>'; return; }
+      return rpc('clasificacion', { p_liga: mia.id }).then(function (rows) {
         rows = rows || [];
         var yo = rows.find(function (x) { return x.user_id === uid; });
-        app.innerHTML = '<h1>Clasificación</h1><p class="muted">Una liga por nivel. Ganar suma puntos en la liga de tu nivel; perder no puntúa.</p><div class="scroll">' +
-          ligas.map(function (l) { return '<button class="chip' + (l.id === ligaSel ? ' prim' : '') + '" data-l="' + l.id + '">' + esc(l.nombre) + (mia && mia.id === l.id ? ' ★' : '') + '</button>'; }).join('') + '</div>' +
+        var td = 'border-top:1px solid var(--navy3)';
+        app.innerHTML = '<h1>Clasificación</h1><p class="lime" style="font-weight:800;font-size:18px">Liga ' + esc(mia.nombre) + '</p>' +
+          '<p class="muted">La liga de tu nivel (' + niv(me.nivel) + '). Ganar suma puntos; perder no puntúa. Si cambias de nivel, pasas a otra liga.</p>' +
           (yo ? '<div class="card"><div class="row" style="justify-content:space-between"><div><div class="muted">Tu puesto</div><div class="big lime">' + yo.posicion + 'º</div></div>' +
             '<div style="text-align:right"><div class="muted">Puntos</div><div class="big">' + yo.puntos + '</div></div></div><p class="muted">' + yo.jugados + ' jugados · ' + yo.ganados + ' ganados · ' + yo.perdidos + ' perdidos</p></div>' : '') +
           (rows.length ? '<div class="card" style="padding:6px 10px"><table style="width:100%;border-collapse:collapse"><tr class="muted" style="font-size:13px"><td>#</td><td>Jugador</td><td style="text-align:right">Pts</td><td style="text-align:right">PJ</td><td style="text-align:right">PG</td><td style="text-align:right">PP</td></tr>' +
             rows.map(function (x) {
               var st = x.user_id === uid ? ' style="color:var(--lime);font-weight:800"' : '';
-              return '<tr' + st + '><td style="padding:8px 4px;border-top:1px solid var(--navy3)">' + x.posicion + '</td><td style="border-top:1px solid var(--navy3)">' + esc(x.nombre) +
-                ' <span class="muted">' + niv(x.nivel) + '</span></td><td style="text-align:right;border-top:1px solid var(--navy3)"><b>' + x.puntos + '</b></td><td style="text-align:right;border-top:1px solid var(--navy3)">' + x.jugados +
-                '</td><td style="text-align:right;border-top:1px solid var(--navy3)">' + x.ganados + '</td><td style="text-align:right;border-top:1px solid var(--navy3)">' + x.perdidos + '</td></tr>';
-            }).join('') + '</table></div>' : '<p class="muted">Todavía no hay partidos puntuados en esta liga.</p>') +
+              return '<tr' + st + '><td style="padding:8px 4px;' + td + '">' + x.posicion + '</td><td style="' + td + '">' + esc(x.nombre) + ' <span class="muted">' + niv(x.nivel) + '</span></td>' +
+                '<td style="text-align:right;' + td + '"><b>' + x.puntos + '</b></td><td style="text-align:right;' + td + '">' + x.jugados + '</td><td style="text-align:right;' + td + '">' + x.ganados +
+                '</td><td style="text-align:right;' + td + '">' + x.perdidos + '</td></tr>';
+            }).join('') + '</table></div>' : '<p class="muted">Todavía no hay partidos puntuados en tu liga.</p>') +
           '<p class="muted">Pon el resultado de tus partidos en «Mis partidas» › Partidos anteriores.</p>';
-        app.onclick = function (e) { var b = e.target.closest('[data-l]'); if (b) { ligaSel = b.dataset.l; go('clasif'); } };
       });
     });
   }

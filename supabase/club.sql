@@ -1079,7 +1079,7 @@ drop policy if exists "ver" on public.puntos;
 create policy "ver" on public.ligas for select to authenticated using (club_id = public.mi_club());
 create policy "club" on public.ligas for all to authenticated using (public.es_admin(club_id)) with check (public.es_admin(club_id));
 create policy "ver" on public.resultados for select to authenticated using (club_id = public.mi_club());
-create policy "ver" on public.puntos for select to authenticated using (club_id = public.mi_club());
+create policy "ver" on public.puntos for select to authenticated using (user_id = auth.uid() or public.es_staff(club_id));
 grant select on public.ligas, public.resultados, public.puntos to authenticated;
 grant insert, update, delete on public.ligas to authenticated;
 grant update (nivel_victoria, nivel_derrota, puntos_victoria, puntos_derrota) on public.clubs to authenticated;
@@ -1329,6 +1329,11 @@ returns table (posicion bigint, user_id uuid, nombre text, nivel numeric, puntos
 language plpgsql security definer set search_path = public as $$
 begin
   perform public.autoconfirmar_resultados();
+  -- Cada jugador solo ve la clasificación de la liga de su nivel actual (el club las ve todas)
+  if not public.es_staff(public.mi_club())
+     and p_liga is distinct from public.liga_de(public.mi_club(), (select pf.nivel from public.profiles pf where pf.id = auth.uid())) then
+    raise exception 'Solo puedes ver la clasificación de tu nivel';
+  end if;
   return query
   with t as (
     select p.user_id, sum(p.puntos)::bigint as puntos,
