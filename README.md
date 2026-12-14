@@ -37,6 +37,11 @@ ENTRENAMIENTOS, MULTIMEDIA (grabar, directo y vídeos) y YO siguen igual para to
 
 Los pagos funcionan con **saldo**: el jugador paga en recepción y el club se lo carga en el monedero. Las reservas, bonos y cuotas se descuentan de ese saldo (o se pagan en recepción). El pago con tarjeta está **solo de ejemplo** (no cobra nada) hasta que se conecte una pasarela.
 
+## Actualizaciones automáticas
+
+- **App**: siempre en el mismo enlace, `https://github.com/tonisanchezdela/padel-grabber/releases/latest/download/PadelGrabber.apk`. La app avisa sola al abrirse cuando hay versión nueva (y en YO › *Buscar actualización*).
+- **Base de datos**: cada cambio en `supabase/` se aplica solo a Supabase con la acción *Actualizar base de datos*. Requiere, una vez, el secreto `SUPABASE_DB_URL` en GitHub (Settings › Secrets and variables › Actions) con la cadena **Session pooler** de Supabase (botón *Connect*), con la contraseña puesta.
+
 ## 1. Conseguir la APK
 
 El proyecto se compila solo en GitHub:

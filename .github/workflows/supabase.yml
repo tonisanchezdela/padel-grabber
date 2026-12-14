@@ -1,0 +1,25 @@
+name: Actualizar base de datos (Supabase)
+
+on:
+  push:
+    branches: [main]
+    paths: ['supabase/**', '.github/workflows/supabase.yml']
+  workflow_dispatch:
+
+jobs:
+  sql:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Aplicar setup.sql y club.sql
+        env:
+          DB: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          if [ -z "$DB" ]; then
+            echo "::warning::Falta el secreto SUPABASE_DB_URL. No se ha actualizado la base de datos."
+            exit 0
+          fi
+          sudo apt-get install -y -qq postgresql-client >/dev/null
+          psql "$DB" -v ON_ERROR_STOP=1 -q -f supabase/setup.sql
+          psql "$DB" -v ON_ERROR_STOP=1 -q -f supabase/club.sql
+          echo "Base de datos actualizada"

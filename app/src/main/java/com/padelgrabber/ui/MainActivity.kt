@@ -87,6 +87,7 @@ class MainActivity : ComponentActivity() {
         prefs = Prefs(this)
         current = savedInstanceState?.getInt("section", HOME) ?: HOME
         buildShell()
+        com.padelgrabber.util.Updater.check(this, silent = true)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (current != HOME) showTab(HOME) else finish()
@@ -416,6 +417,7 @@ class MainActivity : ComponentActivity() {
 
         title("Más", 20f)
         button("Ajustes") { go(SettingsActivity::class.java) }
+        button("Buscar actualización de la app") { com.padelgrabber.util.Updater.check(this@MainActivity, silent = false) }
         button("Plataforma de vídeos") { openWeb() }
         val version = try {
             packageManager.getPackageInfo(packageName, 0).versionName
