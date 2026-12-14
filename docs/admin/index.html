@@ -5,7 +5,7 @@
 <meta name="author" content="Antonio Sanchez">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Padel Grabber · Panel del club</title>
+<title>MASTER · Padel Grabber</title>
 <meta name="robots" content="noindex">
 <script src="../config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -57,13 +57,19 @@
   .toast.err { background:var(--red); color:#fff; }
   .login { max-width:420px; margin:60px auto; }
   .big { font-size:30px; font-weight:800; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin-bottom:12px; }
+  .kpis .card { margin:0; }
+  .tabs2 { display:flex; gap:6px; flex-wrap:wrap; margin:8px 0 12px; }
+  .tabs2 button.on { background:var(--lime); color:var(--navy); }
+  .back { cursor:pointer; color:var(--lime); font-weight:800; margin-bottom:8px; display:inline-block; }
+  ol.seats li { margin:4px 0; }
 </style>
 </head>
 <body>
 <header>
   <div class="bar">
     <div class="ball"></div>
-    <div class="brand">PADEL <b>GRABBER</b> · Panel del club</div>
+    <div class="brand">PADEL <b>GRABBER</b> · MASTER</div>
     <div class="who" id="who"></div>
   </div>
   <nav id="nav"></nav>
@@ -77,11 +83,12 @@
   var cfg = window.PG_CONFIG || {};
   var sb = window.supabase.createClient(cfg.supabaseUrl, cfg.anonKey);
   var app = document.getElementById('app');
-  var me = null, club = null, tab = 'reservas';
+  var me = null, club = null, tab = 'inicio';
   var TABS = [
-    ['reservas', 'Reservas'], ['abiertas', 'Partidas abiertas'], ['socios', 'Socios'], ['mensajes', 'Mensajes'],
-    ['correos', 'Correos'], ['noticias', 'Noticias'], ['promos', 'Promociones'], ['catalogo', 'Pistas y precios'],
-    ['caja', 'Caja'], ['pagos', 'Pagos (ejemplo)'], ['club', 'Club']
+    ['inicio', 'Inicio'], ['reservas', 'Planificación'], ['partidas', 'Partidas'], ['abiertas', 'Partidas abiertas'],
+    ['socios', 'Clientes'], ['economia', 'Economía'], ['pagos', 'Pagos (ejemplo)'], ['mensajes', 'Mensajería'],
+    ['correos', 'Correos'], ['multimedia', 'Multimedia'], ['noticias', 'Noticias'], ['promos', 'Promociones'],
+    ['catalogo', 'Pistas y precios'], ['club', 'Club']
   ];
 
   // ---------------------------------------------------------------- utilidades
@@ -93,7 +100,7 @@
   }
   function fail(e) { toast((e && (e.message || e.error_description)) || String(e), true); }
   function q(r) { if (r.error) throw r.error; return r.data; }
-  function modal(html) { document.getElementById('modalBox').innerHTML = html; document.getElementById('modal').classList.add('on'); }
+  function modal(html) { var b = document.getElementById('modalBox'); b.onclick = null; b.innerHTML = html; document.getElementById('modal').classList.add('on'); }
   function closeModal() { document.getElementById('modal').classList.remove('on'); }
   document.getElementById('modal').addEventListener('click', function (e) { if (e.target.id === 'modal') closeModal(); });
   function val(id) { var el = document.getElementById(id); return el ? el.value : ''; }
@@ -103,6 +110,35 @@
   function isStaff() { return me && (me.rol === 'admin' || me.rol === 'recepcion'); }
   function isAdmin() { return me && me.rol === 'admin'; }
   function rpc(name, params) { return sb.rpc(name, params).then(q); }
+  function today() { var d = new Date(); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+  function dayOf(d) { return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+  function addDays(ymd, n) { var x = new Date(ymd + 'T12:00:00'); x.setDate(x.getDate() + n); return dayOf(x); }
+  function v0(x) { return x == null ? '' : x; }
+  /** Exporta filas a CSV que abre Excel (separador ; y tildes correctas). */
+  function csv(name, rows) {
+    var txt = rows.map(function (r) {
+      return r.map(function (c) { c = c == null ? '' : String(c); return /[;"\n]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c; }).join(';');
+    }).join('\r\n');
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['\ufeff' + txt], { type: 'text/csv;charset=utf-8' }));
+    a.download = name + '.csv'; document.body.appendChild(a); a.click(); a.remove();
+  }
+  function slotsOf(ymd) {
+    var dur = club.duracion_min, out = [];
+    var t = new Date(ymd + 'T' + club.abre), close = new Date(ymd + 'T' + club.cierra);
+    while (t.getTime() + dur * 60000 <= close.getTime()) { out.push(new Date(t)); t = new Date(t.getTime() + dur * 60000); }
+    return out;
+  }
+  var pistasCache = null;
+  function loadPistas() {
+    if (pistasCache) return Promise.resolve(pistasCache);
+    return sb.from('pistas').select('*').eq('club_id', club.id).order('orden').then(q).then(function (p) { pistasCache = p; return p; });
+  }
+  var RES_SEL = '*, pistas(nombre), reserva_jugadores(id,user_id,invitado,importe,pagado_con)';
+  function openBooking(id) {
+    Promise.all([sb.from('reservas').select(RES_SEL).eq('id', id).single().then(q), loadPistas(), loadPlayers()])
+      .then(function (r) { showBooking(r[0], r[1]); }).catch(fail);
+  }
 
   // ---------------------------------------------------------------- entrada
   function showLogin(msg) {
@@ -151,7 +187,7 @@
   function drawNav() {
     var n = document.getElementById('nav');
     n.innerHTML = TABS.filter(function (t) { return isAdmin() || ['catalogo', 'club'].indexOf(t[0]) < 0; })
-      .map(function (t) { return '<button data-t="' + t[0] + '"' + (t[0] === tab ? ' class="on"' : '') + '>' + t[1] + '</button>'; }).join('');
+      .map(function (t) { return '<button data-t="' + t[0] + '"' + (t[0] === tab || (tab === 'ficha' && t[0] === 'socios') ? ' class="on"' : '') + '>' + t[1] + '</button>'; }).join('');
     n.onclick = function (e) { var b = e.target.closest('button'); if (b) go(b.getAttribute('data-t')); };
   }
 
@@ -159,8 +195,9 @@
     tab = t; drawNav();
     app.onclick = null;
     app.innerHTML = '<p class="muted">Cargando…</p>';
-    var f = { reservas: reservas, abiertas: abiertas, socios: socios, mensajes: mensajes, correos: correos, noticias: noticias,
-      promos: promos, catalogo: catalogo, caja: caja, pagos: pagos, club: clubData }[t];
+    var f = { inicio: inicio, reservas: reservas, partidas: partidas, abiertas: abiertas, socios: socios, economia: economia,
+      mensajes: mensajes, correos: correos, multimedia: multimedia, noticias: noticias, promos: promos, catalogo: catalogo,
+      pagos: pagos, club: clubData, ficha: function () { return ficha(fichaId); } }[t];
     Promise.resolve().then(f).catch(function (e) { app.innerHTML = '<p class="neg">' + esc(e.message || e) + '</p>'; });
   }
 
@@ -199,7 +236,7 @@
       var dur = club.duracion_min, slots = [];
       var t = new Date(day + 'T' + club.abre), close = new Date(day + 'T' + club.cierra);
       while (t.getTime() + dur * 60000 <= close.getTime()) { slots.push(new Date(t)); t = new Date(t.getTime() + dur * 60000); }
-      var html = '<h2>Reservas</h2><div class="row"><button class="btn" id="dprev">◀</button><input type="date" id="dsel" value="' + day + '">' +
+      var html = '<h2>Planificación</h2><div class="row"><button class="btn" id="dprev">◀</button><input type="date" id="dsel" value="' + day + '">' +
         '<button class="btn" id="dnext">▶</button><button class="btn" id="dtoday">Hoy</button>' +
         '<span class="muted">Turnos de ' + dur + ' min. Verde: libre · Azul: privada · Morado: partida abierta · Gris: bloqueo</span></div>';
       html += '<div class="card" style="overflow-x:auto;margin-top:12px"><table class="slots"><tr><th>Hora</th>' +
@@ -261,21 +298,70 @@
 
   function showBooking(b, pistas) {
     var p = pistas.find(function (x) { return x.id === b.pista_id; });
-    var jug = b.reserva_jugadores.map(function (j) {
+    var activa = b.estado === 'confirmada';
+    var seats = b.reserva_jugadores || [];
+    var jug = seats.map(function (j) {
       var who = j.invitado ? esc(j.invitado) + ' <span class="muted">(acompañante de ' + esc(playerName(j.user_id)) + ')</span>' : '<b>' + esc(playerName(j.user_id)) + '</b>';
-      return '<li>' + who + ' · ' + (j.pagado_con === 'monedero' ? eur(j.importe) : esc(j.pagado_con)) + '</li>';
+      return '<li>' + who + ' · ' + (j.pagado_con === 'monedero' ? eur(j.importe) : esc(j.pagado_con)) +
+        (activa ? ' <button class="btn small" data-quitar="' + j.id + '">Quitar</button>' : '') + '</li>';
     }).join('');
-    for (var i = b.reserva_jugadores.length; i < (b.plazas || 4); i++) jug += '<li class="muted">Libre</li>';
-    modal('<h2>' + esc(p ? p.nombre : 'Pista') + ' · ' + fdt(b.inicio) + '</h2>' +
-      '<p><span class="pill">' + esc(b.tipo) + '</span> Precio pista: ' + eur(b.precio) + '</p>' +
-      (b.notas ? '<p class="muted">' + esc(b.notas) + '</p>' : '') +
-      (b.tipo !== 'bloqueo' ? '<p class="muted">Abre: ' + esc(playerName(b.creada_por)) + (b.nivel_creador != null ? ' · nivel ' + b.nivel_creador : '') +
-        (b.nivel_min != null ? ' · pueden apuntarse ' + b.nivel_min + '–' + b.nivel_max : '') + '</p><ol>' + jug + '</ol>' : '') +
-      '<p class="row"><button class="btn red" id="bc">Cancelar reserva (devuelve el dinero)</button><button class="btn" id="bx">Cerrar</button></p>');
+    for (var i = seats.length; i < (b.plazas || 4); i++) jug += '<li class="muted">○ Libre</li>';
+    var html = '<h2>' + esc(p ? p.nombre : 'Pista') + ' · ' + fdt(b.inicio) + '</h2>' +
+      '<p><span class="pill">' + esc(b.tipo) + '</span> ' + (activa ? '' : '<span class="pill red">CANCELADA</span> ') + 'Precio pista: ' + eur(b.precio) + '</p>' +
+      (b.notas ? '<p class="muted">Notas: ' + esc(b.notas) + '</p>' : '');
+    if (b.tipo !== 'bloqueo') {
+      html += '<p class="muted">Abre: ' + esc(playerName(b.creada_por)) + (b.nivel_creador != null ? ' · nivel ' + b.nivel_creador : '') +
+        (b.nivel_min != null ? ' · pueden apuntarse ' + b.nivel_min + '–' + b.nivel_max : '') + '</p>' +
+        '<h3>Plazas ' + seats.length + '/' + (b.plazas || 4) + '</h3><ol class="seats">' + jug + '</ol>';
+      if (activa && seats.length < (b.plazas || 4)) html += '<h3>Apuntar</h3><div class="row"><select id="aj" style="flex:1">' + playerOptions() + '</select>' +
+        '<select id="ajp"><option value="recepcion">Paga en recepción</option><option value="monedero">Su monedero</option><option value="bono">Su bono</option></select></div>' +
+        '<div class="row" style="margin-top:6px"><input id="aji" placeholder="Nombre del acompañante (vacío = el propio cliente)" style="flex:1"><button class="btn lime" id="ajok">Apuntar</button></div>';
+    }
+    if (activa) {
+      var d0 = dayOf(new Date(b.inicio)), h0 = fhour(b.inicio);
+      html += '<h3>Mover</h3><div class="row"><input type="date" id="mvd" value="' + d0 + '"><select id="mvp">' +
+        pistas.filter(function (x) { return x.activa; }).map(function (x) { return '<option value="' + x.id + '"' + (x.id === b.pista_id ? ' selected' : '') + '>' + esc(x.nombre) + '</option>'; }).join('') +
+        '</select><select id="mvh"></select><button class="btn" id="mvok">Mover</button></div>' +
+        '<h3>Editar</h3><div class="row"><select id="edt"><option value="privada">Privada</option><option value="abierta">Partida abierta</option><option value="bloqueo">Bloqueo</option></select>' +
+        '<input id="edmin" type="number" step="0.25" min="0" max="7" placeholder="Nivel mín." value="' + v0(b.nivel_min) + '" style="width:100px">' +
+        '<input id="edmax" type="number" step="0.25" min="0" max="7" placeholder="Nivel máx." value="' + v0(b.nivel_max) + '" style="width:100px"></div>' +
+        '<div class="row" style="margin-top:6px"><input id="edn" placeholder="Notas" value="' + esc(v0(b.notas)) + '" style="flex:1"><button class="btn" id="edok">Guardar cambios</button></div>';
+    }
+    html += '<p class="row">' + (activa ? '<button class="btn red" id="bc">Cancelar reserva (devuelve el dinero)</button>' : '') + '<button class="btn" id="bx">Cerrar</button></p>';
+    modal(html);
+    function done(m) { closeModal(); toast(m); players = null; go(tab); }
     document.getElementById('bx').onclick = closeModal;
+    document.getElementById('modalBox').onclick = function (e) {
+      var qb = e.target.closest('[data-quitar]'); if (!qb) return;
+      if (!confirm('¿Quitar esta plaza? Se le devuelve lo pagado.')) return;
+      rpc('quitar_plaza', { p_plaza: parseInt(qb.dataset.quitar, 10) }).then(function () { done('Plaza quitada'); }).catch(fail);
+    };
+    if (!activa) return;
     document.getElementById('bc').onclick = function () {
       if (!confirm('¿Cancelar esta reserva?')) return;
-      rpc('cancelar_reserva', { p_reserva: b.id }).then(function (m) { closeModal(); toast(m); go(tab); }).catch(fail);
+      rpc('cancelar_reserva', { p_reserva: b.id }).then(function (m) { done(m); }).catch(fail);
+    };
+    var aj = document.getElementById('ajok');
+    if (aj) aj.onclick = function () {
+      rpc('apuntar_jugador', { p_reserva: b.id, p_user: val('aj'), p_pago: val('ajp'), p_invitado: val('aji').trim() || null })
+        .then(function () { done('Apuntado'); }).catch(fail);
+    };
+    function fillHours() {
+      document.getElementById('mvh').innerHTML = slotsOf(val('mvd')).map(function (s) {
+        var h = fhour(s); return '<option' + (h === h0 ? ' selected' : '') + '>' + h + '</option>';
+      }).join('');
+    }
+    fillHours();
+    document.getElementById('mvd').onchange = fillHours;
+    document.getElementById('mvok').onclick = function () {
+      var when = new Date(val('mvd') + 'T' + val('mvh'));
+      rpc('mover_reserva', { p_reserva: b.id, p_pista: val('mvp'), p_inicio: when.toISOString() }).then(function () { done('Reserva movida'); }).catch(fail);
+    };
+    document.getElementById('edt').value = b.tipo;
+    document.getElementById('edok').onclick = function () {
+      var mn = parseFloat(val('edmin')), mx = parseFloat(val('edmax'));
+      rpc('editar_reserva', { p_reserva: b.id, p_tipo: val('edt'), p_nivel_min: isNaN(mn) ? null : mn, p_nivel_max: isNaN(mx) ? null : mx, p_notas: val('edn') })
+        .then(function () { done('Reserva actualizada'); }).catch(fail);
     };
   }
 
@@ -306,76 +392,166 @@
     });
   }
 
-  // ---------------------------------------------------------------- SOCIOS
+  // ---------------------------------------------------------------- CLIENTES
+  var fichaId = null;
   function socios() {
     return loadPlayers(true).then(function (list) {
-      var html = '<h2>Socios y jugadores</h2><div class="row"><input id="sq" placeholder="Buscar por nombre o correo" style="flex:1;min-width:220px">' +
-        '<span class="muted">' + list.length + ' personas</span></div>' +
-        '<div class="card" style="margin-top:12px;overflow-x:auto"><table><thead><tr><th>Nombre</th><th>Correo</th><th>Nivel</th><th>Saldo</th><th>Socio</th><th>Rol</th></tr></thead><tbody id="st"></tbody></table></div>';
+      var html = '<h2>Clientes</h2><div class="row"><input id="sq" placeholder="Buscar por nombre, correo, teléfono o DNI" style="flex:1;min-width:220px">' +
+        '<select id="sf"><option value="">Todos</option><option value="socio">Socios</option><option value="neg">Saldo negativo</option><option value="staff">Personal del club</option></select>' +
+        '<button class="btn" id="sx">Exportar a Excel</button></div>' +
+        '<p class="muted" id="sn"></p>' +
+        '<div class="card" style="overflow-x:auto"><table><thead><tr><th>Nombre</th><th>Correo</th><th>Teléfono</th><th>DNI</th><th>Nivel</th><th>Saldo</th><th>Socio</th><th>Rol</th></tr></thead><tbody id="st"></tbody></table></div>';
       app.innerHTML = html;
+      function filtered() {
+        var f = val('sq').toLowerCase(), k = val('sf');
+        return list.filter(function (p) {
+          if (k === 'socio' && !p.socioHasta) return false;
+          if (k === 'neg' && !(p.saldo < 0)) return false;
+          if (k === 'staff' && p.rol === 'jugador') return false;
+          return !f || [p.nombre, p.email, p.telefono, p.dni].join(' ').toLowerCase().indexOf(f) >= 0;
+        });
+      }
       function draw() {
-        var f = val('sq').toLowerCase();
-        document.getElementById('st').innerHTML = list.filter(function (p) {
-          return !f || (p.nombre + ' ' + (p.email || '')).toLowerCase().indexOf(f) >= 0;
-        }).map(function (p) {
-          return '<tr class="click" data-u="' + p.id + '"><td><b>' + esc(p.nombre) + '</b></td><td class="muted">' + esc(p.email || '') + '</td><td>' + p.nivel +
+        var l = filtered();
+        document.getElementById('sn').textContent = l.length + ' de ' + list.length + ' clientes · saldo total ' + eur(l.reduce(function (a, p) { return a + p.saldo; }, 0));
+        document.getElementById('st').innerHTML = l.map(function (p) {
+          return '<tr class="click" data-u="' + p.id + '"><td><b>' + esc(p.nombre) + '</b></td><td class="muted">' + esc(p.email || '') + '</td><td>' + esc(p.telefono || '') +
+            '</td><td>' + esc(p.dni || '') + '</td><td>' + p.nivel +
             '</td><td class="' + (p.saldo < 0 ? 'neg' : 'pos') + '">' + eur(p.saldo) + '</td><td>' + (p.socioHasta ? '<span class="pill lime">hasta ' + p.socioHasta + '</span>' : '—') +
             '</td><td>' + (p.rol === 'jugador' ? '' : '<span class="pill">' + esc(p.rol) + '</span>') + '</td></tr>';
         }).join('');
       }
       draw();
       document.getElementById('sq').oninput = draw;
-      document.getElementById('st').onclick = function (e) { var tr = e.target.closest('tr'); if (tr) member(tr.dataset.u); };
+      document.getElementById('sf').onchange = draw;
+      document.getElementById('sx').onclick = function () {
+        csv('clientes', [['Nombre', 'Correo', 'Teléfono', 'DNI', 'Dirección', 'Nacimiento', 'Nivel', 'Saldo', 'Socio hasta', 'Rol', 'Alta']].concat(filtered().map(function (p) {
+          return [p.nombre, p.email, p.telefono, p.dni, p.direccion, p.fecha_nacimiento, p.nivel, p.saldo.toFixed(2).replace('.', ','), p.socioHasta, p.rol, (p.creado || '').slice(0, 10)];
+        })));
+      };
+      document.getElementById('st').onclick = function (e) { var tr = e.target.closest('tr'); if (tr) { fichaId = tr.dataset.u; fichaTab = 0; go('ficha'); } };
+    });
+  }
+  function member(id) { fichaId = id; go('ficha'); }
+
+  function ficha(id) {
+    return loadPlayers(true).then(function () {
+      var p = players.find(function (x) { return x.id === id; });
+      if (!p) throw new Error('Cliente no encontrado');
+      return Promise.all([
+        sb.from('movimientos').select('*').eq('user_id', id).order('creado', { ascending: false }).limit(100).then(q),
+        sb.from('bonos_usuario').select('*').eq('user_id', id).order('caduca', { ascending: false }).then(q),
+        sb.from('cuotas_usuario').select('*').eq('user_id', id).order('hasta', { ascending: false }).then(q),
+        sb.from('niveles_historial').select('*').eq('user_id', id).order('creado', { ascending: false }).then(q),
+        sb.from('notas_clientes').select('notas').eq('user_id', id).maybeSingle().then(q),
+        sb.from('reserva_jugadores').select('reserva_id,invitado,importe,pagado_con').eq('user_id', id).then(q),
+        sb.from('bonos').select('*').eq('club_id', club.id).eq('activo', true).then(q),
+        sb.from('cuotas').select('*').eq('club_id', club.id).eq('activo', true).then(q)
+      ]).then(function (r) {
+        var ids = r[5].map(function (x) { return x.reserva_id; }).filter(function (x, i, a) { return a.indexOf(x) === i; });
+        var hist = ids.length ? sb.from('reservas').select('id,inicio,tipo,estado,precio,plazas,pistas(nombre)').in('id', ids).order('inicio', { ascending: false }).then(q) : Promise.resolve([]);
+        return hist.then(function (h) { drawFicha(p, r, h); });
+      });
     });
   }
 
-  function member(id) {
-    var p = players.find(function (x) { return x.id === id; });
-    Promise.all([
-      sb.from('movimientos').select('*').eq('user_id', id).order('creado', { ascending: false }).limit(15).then(q),
-      sb.from('bonos_usuario').select('*').eq('user_id', id).gt('restantes', 0).then(q),
-      sb.from('bonos').select('*').eq('club_id', club.id).eq('activo', true).then(q),
-      sb.from('cuotas').select('*').eq('club_id', club.id).eq('activo', true).then(q)
-    ]).then(function (r) {
-      var movs = r[0], bon = r[1], cat = r[2], cuo = r[3];
-      modal('<h2>' + esc(p.nombre) + '</h2><p class="muted">' + esc(p.email || '') + ' · nivel ' + p.nivel + ' · ' + esc(p.rol) + '</p>' +
-        '<div class="big ' + (p.saldo < 0 ? 'neg' : 'pos') + '">' + eur(p.saldo) + '</div>' +
-        '<h3>Recargar o ajustar saldo</h3><div class="row"><input id="mi" type="number" step="0.01" placeholder="Importe (negativo para descontar)" style="flex:1">' +
+  function drawFicha(p, r, hist) {
+    var movs = r[0], bon = r[1], cuo = r[2], niv = r[3], notas = (r[4] && r[4].notas) || '', seats = r[5], catB = r[6], catC = r[7];
+    var now = Date.now(), next = hist.filter(function (h) { return new Date(h.inicio) > now && h.estado === 'confirmada'; });
+    var played = hist.filter(function (h) { return new Date(h.inicio) <= now && h.estado === 'confirmada'; });
+    var gastado = movs.filter(function (m) { return m.importe < 0; }).reduce(function (a, m) { return a - Number(m.importe); }, 0);
+    var html = '<span class="back" id="fb">← Clientes</span><h2>' + esc(p.nombre) + ' <span class="pill">' + esc(p.rol) + '</span></h2>' +
+      '<div class="kpis"><div class="card"><div class="muted">Saldo</div><div class="big ' + (p.saldo < 0 ? 'neg' : 'pos') + '">' + eur(p.saldo) + '</div></div>' +
+      '<div class="card"><div class="muted">Nivel</div><div class="big">' + Number(p.nivel).toFixed(2) + '</div></div>' +
+      '<div class="card"><div class="muted">Partidas jugadas</div><div class="big">' + played.length + '</div><div class="muted">' + next.length + ' próximas</div></div>' +
+      '<div class="card"><div class="muted">Gastado (últimos 100 mov.)</div><div class="big">' + eur(gastado) + '</div></div>' +
+      '<div class="card"><div class="muted">Socio</div><div class="big" style="font-size:20px">' + (p.socioHasta ? 'hasta ' + p.socioHasta : 'No') + '</div></div></div>';
+    html += '<div class="tabs2" id="ft">' + ['Datos personales', 'Economía', 'Partidas', 'Nivel', 'Mensaje'].map(function (t, i) {
+      return '<button class="btn' + (i === fichaTab ? ' on' : '') + '" data-i="' + i + '">' + t + '</button>'; }).join('') + '</div><div id="fc"></div>';
+    app.innerHTML = html;
+    document.getElementById('fb').onclick = function () { go('socios'); };
+    document.getElementById('ft').onclick = function (e) { var b = e.target.closest('[data-i]'); if (b) { fichaTab = parseInt(b.dataset.i, 10); drawFicha(p, r, hist); } };
+    var fc = document.getElementById('fc');
+    function reload(m) { toast(m); go('ficha'); }
+
+    if (fichaTab === 0) {
+      fc.innerHTML = '<div class="card grid2">' +
+        '<div><label>Nombre y apellidos</label><input id="pn" value="' + esc(p.nombre) + '" style="width:100%"></div>' +
+        '<div><label>Correo (el de su cuenta)</label><input value="' + esc(p.email || '') + '" disabled style="width:100%"></div>' +
+        '<div><label>Teléfono</label><input id="pt" value="' + esc(v0(p.telefono)) + '" style="width:100%"></div>' +
+        '<div><label>DNI / NIE</label><input id="pd" value="' + esc(v0(p.dni)) + '" style="width:100%"></div>' +
+        '<div><label>Dirección</label><input id="pdir" value="' + esc(v0(p.direccion)) + '" style="width:100%"></div>' +
+        '<div><label>Fecha de nacimiento</label><input id="pf" type="date" value="' + v0(p.fecha_nacimiento) + '"></div>' +
+        '<div><label>Lado de juego</label><select id="pl"><option value="indiferente">Indiferente</option><option value="derecha">Derecha</option><option value="reves">Revés</option></select></div>' +
+        '<div><label>Alta</label><input value="' + (p.creado || '').slice(0, 10) + '" disabled></div>' +
+        '</div><div class="card"><label>Notas internas del club (el cliente no las ve)</label><textarea id="pno">' + esc(notas) + '</textarea>' +
+        '<p><button class="btn lime" id="psave">Guardar datos</button></p></div>' +
+        (isAdmin() ? '<div class="card"><h3 style="margin-top:0">Rol</h3><div class="row"><select id="mr"><option value="jugador">Jugador</option><option value="recepcion">Recepción</option><option value="admin">Administración</option></select><button class="btn" id="mrok">Cambiar rol</button></div></div>' : '');
+      document.getElementById('pl').value = p.lado || 'indiferente';
+      document.getElementById('psave').onclick = function () {
+        rpc('editar_cliente', { p_user: p.id, p_datos: { nombre: val('pn'), telefono: val('pt'), dni: val('pd'), direccion: val('pdir'),
+          fecha_nacimiento: val('pf'), lado: val('pl'), notas: val('pno') } }).then(function () { reload('Datos guardados'); }).catch(fail);
+      };
+      if (isAdmin()) {
+        document.getElementById('mr').value = p.rol;
+        document.getElementById('mrok').onclick = function () { rpc('cambiar_rol', { p_user: p.id, p_rol: val('mr') }).then(function () { reload('Rol cambiado'); }).catch(fail); };
+      }
+    } else if (fichaTab === 1) {
+      var activos = bon.filter(function (b) { return b.restantes > 0 && b.caduca >= today(); });
+      fc.innerHTML = '<div class="grid2"><div class="card"><h3 style="margin-top:0">Recargar o ajustar saldo</h3><div class="row"><input id="mi" type="number" step="0.01" placeholder="Importe (negativo para descontar)" style="flex:1">' +
         '<input id="mc" placeholder="Concepto" style="flex:1"><button class="btn lime" id="mrec">Aplicar</button></div>' +
-        '<h3>Vender bono</h3><div class="row"><select id="mb">' + cat.map(function (b) { return '<option value="' + b.id + '">' + esc(b.nombre) + ' · ' + eur(b.precio) + '</option>'; }).join('') +
+        '<p class="row"><button class="btn" id="mcard">Cobrar con tarjeta (ejemplo)</button></p></div>' +
+        '<div class="card"><h3 style="margin-top:0">Vender bono</h3><div class="row"><select id="mb">' + catB.map(function (b) { return '<option value="' + b.id + '">' + esc(b.nombre) + ' · ' + eur(b.precio) + '</option>'; }).join('') +
         '</select><select id="mbp"><option value="recepcion">Pagado en recepción</option><option value="monedero">Con su monedero</option></select><button class="btn" id="mbok">Vender</button></div>' +
-        (bon.length ? '<p class="muted">Bonos activos: ' + bon.map(function (b) { return esc(b.nombre) + ' (' + b.restantes + '/' + b.sesiones + ', caduca ' + b.caduca + ')'; }).join(' · ') + '</p>' : '') +
-        '<h3>Cuota de socio</h3><div class="row"><select id="mq">' + cuo.map(function (c) { return '<option value="' + c.id + '">' + esc(c.nombre) + ' · ' + eur(c.importe) + '</option>'; }).join('') +
-        '</select><select id="mqp"><option value="recepcion">Pagado en recepción</option><option value="monedero">Con su monedero</option></select><button class="btn" id="mqok">Cobrar</button></div>' +
-        '<p class="muted">' + (p.socioHasta ? 'Socio hasta el ' + p.socioHasta : 'Ahora no es socio') + '</p>' +
-        '<h3>Nivel</h3><div class="row"><input id="mn" type="number" step="0.25" min="0" max="7" value="' + p.nivel + '" style="width:110px"><input id="mnm" placeholder="Motivo" style="flex:1"><button class="btn" id="mnok">Guardar nivel</button></div>' +
-        (isAdmin() ? '<h3>Rol</h3><div class="row"><select id="mr"><option value="jugador">Jugador</option><option value="recepcion">Recepción</option><option value="admin">Administración</option></select><button class="btn" id="mrok">Cambiar rol</button></div>' : '') +
-        '<h3>Últimos movimientos</h3><table>' + movs.map(function (m) {
-          return '<tr><td class="muted">' + fdt(m.creado) + '</td><td>' + esc(m.concepto || m.tipo) + '</td><td class="' + (m.importe < 0 ? 'neg' : 'pos') + '">' + eur(m.importe) + '</td></tr>';
-        }).join('') + '</table>' +
-        '<p class="row"><button class="btn" id="mx">Cerrar</button></p>');
-      if (isAdmin()) document.getElementById('mr').value = p.rol;
-      document.getElementById('mx').onclick = closeModal;
-      function done(msg) { toast(msg); closeModal(); players = null; go(tab); }
+        '<h3>Cuota de socio</h3><div class="row"><select id="mq">' + catC.map(function (c) { return '<option value="' + c.id + '">' + esc(c.nombre) + ' · ' + eur(c.importe) + '</option>'; }).join('') +
+        '</select><select id="mqp"><option value="recepcion">Pagado en recepción</option><option value="monedero">Con su monedero</option></select><button class="btn" id="mqok">Cobrar</button></div></div></div>' +
+        '<div class="grid2"><div class="card"><h3 style="margin-top:0">Bonos</h3>' + (bon.length ? '<table>' + bon.map(function (b) {
+          return '<tr><td>' + esc(b.nombre) + '</td><td>' + b.restantes + '/' + b.sesiones + '</td><td class="' + (activos.indexOf(b) >= 0 ? 'pos' : 'muted') + '">caduca ' + b.caduca + '</td></tr>'; }).join('') + '</table>' : '<p class="muted">Sin bonos.</p>') + '</div>' +
+        '<div class="card"><h3 style="margin-top:0">Cuotas pagadas</h3>' + (cuo.length ? '<table>' + cuo.map(function (c) {
+          return '<tr><td>' + esc(c.nombre) + '</td><td>' + c.desde + ' → ' + c.hasta + '</td><td>' + eur(c.importe) + '</td></tr>'; }).join('') + '</table>' : '<p class="muted">Nunca ha sido socio.</p>') + '</div></div>' +
+        '<div class="card"><div class="row"><h3 style="margin:0">Movimientos</h3><button class="btn small" id="mexp" style="margin-left:auto">Exportar</button></div><table><tr><th>Fecha</th><th>Concepto</th><th>Importe</th><th>Saldo</th></tr>' + movs.map(function (m) {
+          return '<tr><td class="muted">' + fdt(m.creado) + '</td><td>' + esc(m.concepto || m.tipo) + '</td><td class="' + (m.importe < 0 ? 'neg' : 'pos') + '">' + eur(m.importe) +
+            '</td><td class="muted">' + (m.saldo_despues != null ? eur(m.saldo_despues) : '') + '</td></tr>'; }).join('') + '</table></div>';
       document.getElementById('mrec').onclick = function () {
         var imp = parseFloat(val('mi').replace(',', '.'));
         if (!imp) return toast('Escribe un importe', true);
-        rpc('recargar', { p_user: id, p_importe: imp, p_concepto: val('mc') || null }).then(function (s) { done('Nuevo saldo: ' + eur(s)); }).catch(fail);
+        rpc('recargar', { p_user: p.id, p_importe: imp, p_concepto: val('mc') || null }).then(function (s) { reload('Nuevo saldo: ' + eur(s)); }).catch(fail);
       };
-      document.getElementById('mbok').onclick = function () {
-        rpc('comprar_bono', { p_bono: val('mb'), p_user: id, p_pago: val('mbp') }).then(function () { done('Bono vendido'); }).catch(fail);
+      document.getElementById('mcard').onclick = function () { demoPago('Recarga de ' + p.nombre); };
+      document.getElementById('mbok').onclick = function () { rpc('comprar_bono', { p_bono: val('mb'), p_user: p.id, p_pago: val('mbp') }).then(function () { reload('Bono vendido'); }).catch(fail); };
+      document.getElementById('mqok').onclick = function () { rpc('pagar_cuota', { p_cuota: val('mq'), p_user: p.id, p_pago: val('mqp') }).then(function (h) { reload('Socio hasta el ' + h); }).catch(fail); };
+      document.getElementById('mexp').onclick = function () {
+        csv('movimientos-' + p.nombre, [['Fecha', 'Tipo', 'Concepto', 'Importe', 'Saldo después']].concat(movs.map(function (m) {
+          return [m.creado.slice(0, 16).replace('T', ' '), m.tipo, m.concepto, String(m.importe).replace('.', ','), m.saldo_despues == null ? '' : String(m.saldo_despues).replace('.', ',')]; })));
       };
-      document.getElementById('mqok').onclick = function () {
-        rpc('pagar_cuota', { p_cuota: val('mq'), p_user: id, p_pago: val('mqp') }).then(function (h) { done('Socio hasta el ' + h); }).catch(fail);
-      };
+    } else if (fichaTab === 2) {
+      var bySeat = {};
+      seats.forEach(function (s) { (bySeat[s.reserva_id] = bySeat[s.reserva_id] || []).push(s); });
+      fc.innerHTML = '<div class="card" style="overflow-x:auto"><table><tr><th>Fecha</th><th>Pista</th><th>Tipo</th><th>Plazas suyas</th><th>Pagado</th><th>Estado</th></tr>' + hist.map(function (h) {
+        var mine = bySeat[h.id] || [];
+        var paid = mine.reduce(function (a, s) { return a + (s.pagado_con === 'monedero' ? Number(s.importe) : 0); }, 0);
+        var st = h.estado !== 'confirmada' ? '<span class="pill red">cancelada</span>' : new Date(h.inicio) > now ? '<span class="pill lime">próxima</span>' : 'jugada';
+        return '<tr class="click" data-r="' + h.id + '"><td>' + fdt(h.inicio) + '</td><td>' + esc(h.pistas ? h.pistas.nombre : '') + '</td><td>' + esc(h.tipo) + '</td><td>' + mine.length +
+          (mine.some(function (s) { return s.invitado; }) ? ' <span class="muted">(con acompañantes)</span>' : '') + '</td><td>' + (paid ? eur(paid) : esc(mine[0] ? mine[0].pagado_con : '')) + '</td><td>' + st + '</td></tr>';
+      }).join('') + '</table>' + (hist.length ? '' : '<p class="muted">Todavía no ha jugado.</p>') + '</div>';
+      fc.onclick = function (e) { var tr = e.target.closest('[data-r]'); if (tr) openBooking(tr.dataset.r); };
+    } else if (fichaTab === 3) {
+      fc.innerHTML = '<div class="card"><div class="row"><input id="mn" type="number" step="0.25" min="0" max="7" value="' + p.nivel + '" style="width:110px"><input id="mnm" placeholder="Motivo" style="flex:1"><button class="btn lime" id="mnok">Guardar nivel</button></div></div>' +
+        '<div class="card"><h3 style="margin-top:0">Historial de nivel</h3>' + (niv.length ? '<table>' + niv.map(function (h) {
+          return '<tr><td class="muted">' + fdt(h.creado) + '</td><td><b>' + h.nivel + '</b></td><td>' + esc(h.motivo || '') + '</td></tr>'; }).join('') + '</table>' : '<p class="muted">Sin cambios.</p>') + '</div>';
       document.getElementById('mnok').onclick = function () {
-        rpc('cambiar_nivel', { p_user: id, p_nivel: parseFloat(val('mn')), p_motivo: val('mnm') || null }).then(function () { done('Nivel guardado'); }).catch(fail);
+        rpc('cambiar_nivel', { p_user: p.id, p_nivel: parseFloat(val('mn')), p_motivo: val('mnm') || null }).then(function () { reload('Nivel guardado'); }).catch(fail);
       };
-      if (isAdmin()) document.getElementById('mrok').onclick = function () {
-        rpc('cambiar_rol', { p_user: id, p_rol: val('mr') }).then(function () { done('Rol cambiado'); }).catch(fail);
+    } else {
+      fc.innerHTML = '<div class="card"><label>Asunto</label><input id="xa" style="width:100%"><label>Mensaje</label><textarea id="xt"></textarea>' +
+        '<p class="row"><button class="btn lime" id="xs">Enviar a ' + esc(p.nombre) + '</button>' + (p.email ? '<a class="btn" href="mailto:' + esc(p.email) + '">Enviar correo</a>' : '') +
+        (p.telefono ? '<a class="btn" target="_blank" href="https://wa.me/' + String(p.telefono).replace(/\D/g, '') + '">WhatsApp</a>' : '') + '</p></div>';
+      document.getElementById('xs').onclick = function () {
+        rpc('enviar_mensaje', { p_asunto: val('xa'), p_texto: val('xt'), p_para: p.id, p_a_todos: false }).then(function () { toast('Enviado'); }).catch(fail);
       };
-    }).catch(fail);
+    }
   }
+  var fichaTab = 0;
 
   // ---------------------------------------------------------------- MENSAJES
   function mensajes() {
@@ -390,6 +566,8 @@
       html += r[0].map(function (m) {
         var fromPlayer = !m.a_todos && !m.para;
         var to = m.a_todos ? 'A todos' : (m.para ? 'Para ' + esc(playerName(m.para)) : 'Al club');
+        var entre = m.para && m.de && (players || []).some(function (x) { return x.id === m.de && x.rol === 'jugador'; });
+        if (entre) to += ' <span class="pill">entre jugadores</span>';
         return '<div class="card"><div class="row"><b>' + esc(m.asunto || '(sin asunto)') + '</b>' + (fromPlayer ? '<span class="pill lime">de un jugador</span>' : '') +
           '<span class="muted" style="margin-left:auto">' + fdt(m.creado) + '</span></div>' +
           '<div class="muted">De ' + esc(m.de_nombre || '—') + ' · ' + to + '</div><p style="white-space:pre-wrap">' + esc(m.texto) + '</p>' +
@@ -556,29 +734,186 @@
     });
   }
 
-  // ---------------------------------------------------------------- CAJA
-  var cajaDay = new Date().toISOString().slice(0, 10);
-  function caja() {
-    var s = new Date(cajaDay + 'T00:00:00'), e = new Date(s.getTime() + 86400000);
+  // ---------------------------------------------------------------- ECONOMÍA
+  var eco = { desde: today(), hasta: today(), p: 0 };
+  function economia() {
+    var s = new Date(eco.desde + 'T00:00:00'), e = new Date(addDays(eco.hasta, 1) + 'T00:00:00');
     return Promise.all([
-      sb.from('movimientos').select('*').eq('club_id', club.id).gte('creado', s.toISOString()).lt('creado', e.toISOString()).order('creado', { ascending: false }).then(q),
-      loadPlayers()
+      rpc('resumen_economico', { p_desde: eco.desde, p_hasta: eco.hasta }),
+      sb.from('movimientos').select('*').eq('club_id', club.id).gte('creado', s.toISOString()).lt('creado', e.toISOString()).order('creado', { ascending: false }).limit(1000).then(q),
+      loadPlayers(true)
     ]).then(function (r) {
-      var movs = r[0], tot = {};
-      movs.forEach(function (m) { tot[m.tipo] = (tot[m.tipo] || 0) + Number(m.importe); });
-      app.innerHTML = '<h2>Caja</h2><div class="row"><input type="date" id="cd" value="' + cajaDay + '"></div>' +
-        '<div class="grid2" style="margin-top:12px">' + Object.keys(tot).map(function (k) {
-          return '<div class="card"><div class="muted">' + esc(k) + '</div><div class="big ' + (tot[k] < 0 ? 'neg' : 'pos') + '">' + eur(tot[k]) + '</div></div>';
-        }).join('') + '</div><p class="muted">Recargas = dinero cobrado en recepción. Reservas, bonos y cuotas aparecen en negativo porque se descuentan del monedero de cada jugador.</p>' +
-        '<div class="card"><table><tr><th>Hora</th><th>Jugador</th><th>Concepto</th><th>Importe</th><th>Saldo</th></tr>' + movs.map(function (m) {
-          return '<tr><td class="muted">' + fhour(m.creado) + '</td><td>' + esc(playerName(m.user_id)) + '</td><td>' + esc(m.concepto || m.tipo) +
+      var res = r[0] || {}, movs = r[1], pt = res.por_tipo || {};
+      var NOM = { recarga: 'Recargas (cobrado)', ajuste: 'Ajustes', reserva: 'Reservas', partida: 'Partidas', devolucion: 'Devoluciones', bono: 'Bonos', cuota: 'Cuotas' };
+      var deud = players.filter(function (p) { return p.saldo < 0; }).sort(function (a, b) { return a.saldo - b.saldo; });
+      var html = '<h2>Economía</h2><div class="tabs2" id="ep">' + ['Hoy', '7 días', 'Este mes', 'Mes anterior', 'Este año'].map(function (t, i) {
+          return '<button class="btn' + (i === eco.p ? ' on' : '') + '" data-i="' + i + '">' + t + '</button>'; }).join('') +
+        '<input type="date" id="ed1" value="' + eco.desde + '"> → <input type="date" id="ed2" value="' + eco.hasta + '"></div>' +
+        '<div class="kpis"><div class="card"><div class="muted">Cobrado en recepción</div><div class="big pos">' + eur(res.cobrado_recepcion) + '</div></div>' +
+        '<div class="card"><div class="muted">Reservas</div><div class="big">' + (res.reservas || 0) + '</div><div class="muted">' + (res.plazas || 0) + ' plazas ocupadas</div></div>' +
+        '<div class="card"><div class="muted">Saldo de todos los clientes</div><div class="big">' + eur(res.saldo_total) + '</div><div class="muted">' + (res.clientes || 0) + ' clientes</div></div>' +
+        '<div class="card"><div class="muted">Deuda (saldos negativos)</div><div class="big ' + (res.deuda > 0 ? 'neg' : '') + '">' + eur(res.deuda) + '</div><div class="muted">' + (res.en_negativo || 0) + ' clientes</div></div></div>' +
+        '<div class="grid2"><div class="card"><h3 style="margin-top:0">Por concepto</h3><table>' + Object.keys(pt).map(function (k) {
+          return '<tr><td>' + esc(NOM[k] || k) + '</td><td class="' + (pt[k] < 0 ? 'neg' : 'pos') + '">' + eur(pt[k]) + '</td></tr>'; }).join('') +
+        (Object.keys(pt).length ? '' : '<tr><td class="muted">Sin movimientos en este periodo</td></tr>') + '</table>' +
+        '<p class="muted">Recargas = dinero que entra en caja. Reservas, bonos y cuotas salen del monedero de cada cliente.</p></div>' +
+        '<div class="card"><h3 style="margin-top:0">Clientes que deben</h3>' + (deud.length ? '<table>' + deud.map(function (p) {
+          return '<tr class="click" data-u="' + p.id + '"><td>' + esc(p.nombre) + '</td><td>' + esc(p.telefono || '') + '</td><td class="neg">' + eur(p.saldo) + '</td></tr>'; }).join('') + '</table>' : '<p class="muted">Nadie debe nada.</p>') + '</div></div>' +
+        '<div class="card" style="overflow-x:auto"><div class="row"><h3 style="margin:0">Movimientos (' + movs.length + ')</h3><button class="btn small" id="eexp" style="margin-left:auto">Exportar a Excel</button></div>' +
+        '<table><tr><th>Fecha</th><th>Cliente</th><th>Tipo</th><th>Concepto</th><th>Importe</th><th>Saldo</th></tr>' + movs.map(function (m) {
+          return '<tr class="click" data-u="' + m.user_id + '"><td class="muted">' + fdt(m.creado) + '</td><td>' + esc(playerName(m.user_id)) + '</td><td>' + esc(m.tipo) + '</td><td>' + esc(m.concepto || '') +
             '</td><td class="' + (m.importe < 0 ? 'neg' : 'pos') + '">' + eur(m.importe) + '</td><td class="muted">' + (m.saldo_despues != null ? eur(m.saldo_despues) : '') + '</td></tr>';
         }).join('') + '</table></div>';
-      document.getElementById('cd').onchange = function () { cajaDay = this.value; go('caja'); };
+      app.innerHTML = html;
+      document.getElementById('ep').onclick = function (ev) {
+        var b = ev.target.closest('[data-i]'); if (!b) return;
+        var i = parseInt(b.dataset.i, 10), t = today(), d = new Date();
+        eco.p = i;
+        if (i === 0) { eco.desde = t; eco.hasta = t; }
+        if (i === 1) { eco.desde = addDays(t, -6); eco.hasta = t; }
+        if (i === 2) { eco.desde = t.slice(0, 8) + '01'; eco.hasta = t; }
+        if (i === 3) { var a = new Date(d.getFullYear(), d.getMonth() - 1, 1), z = new Date(d.getFullYear(), d.getMonth(), 0); eco.desde = dayOf(a); eco.hasta = dayOf(z); }
+        if (i === 4) { eco.desde = t.slice(0, 4) + '-01-01'; eco.hasta = t; }
+        go('economia');
+      };
+      document.getElementById('ed1').onchange = function () { eco.desde = this.value; eco.p = -1; go('economia'); };
+      document.getElementById('ed2').onchange = function () { eco.hasta = this.value; eco.p = -1; go('economia'); };
+      document.getElementById('eexp').onclick = function () {
+        csv('movimientos-' + eco.desde + '-' + eco.hasta, [['Fecha', 'Cliente', 'Tipo', 'Concepto', 'Importe', 'Saldo después']].concat(movs.map(function (m) {
+          return [m.creado.slice(0, 16).replace('T', ' '), playerName(m.user_id), m.tipo, m.concepto, String(m.importe).replace('.', ','), m.saldo_despues == null ? '' : String(m.saldo_despues).replace('.', ',')]; })));
+      };
+      app.onclick = function (ev) { var tr = ev.target.closest('[data-u]'); if (tr) member(tr.dataset.u); };
+    });
+  }
+
+  // ---------------------------------------------------------------- INICIO
+  function inicio() {
+    var t = today(), s = new Date(t + 'T00:00:00'), e = new Date(addDays(t, 1) + 'T00:00:00');
+    var week = new Date(Date.now() - 7 * 86400000).toISOString();
+    return Promise.all([
+      rpc('resumen_economico', { p_desde: t, p_hasta: t }),
+      sb.from('reservas').select(RES_SEL).eq('club_id', club.id).eq('estado', 'confirmada').gte('inicio', s.toISOString()).lt('inicio', e.toISOString()).order('inicio').then(q),
+      sb.from('reservas').select(RES_SEL).eq('club_id', club.id).eq('estado', 'confirmada').eq('tipo', 'abierta').gte('inicio', new Date().toISOString()).order('inicio').limit(30).then(q),
+      sb.from('mensajes').select('*').eq('club_id', club.id).is('para', null).eq('a_todos', false).gte('creado', week).order('creado', { ascending: false }).then(q),
+      loadPlayers(true), loadPistas()
+    ]).then(function (r) {
+      var res = r[0] || {}, hoy = r[1], open = r[2].filter(function (b) { return b.reserva_jugadores.length < b.plazas; }), msgs = r[3];
+      var nuevos = players.filter(function (p) { return p.creado && p.creado >= week; });
+      var html = '<h2>Hola, ' + esc(me.nombre || 'gestor') + '</h2><p class="muted">' + new Date().toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) + '</p>' +
+        '<div class="kpis"><div class="card"><div class="muted">Reservas hoy</div><div class="big">' + (res.reservas || 0) + '</div><div class="muted">' + (res.plazas || 0) + ' jugadores</div></div>' +
+        '<div class="card"><div class="muted">Cobrado hoy</div><div class="big pos">' + eur(res.cobrado_recepcion) + '</div></div>' +
+        '<div class="card"><div class="muted">Clientes</div><div class="big">' + players.length + '</div><div class="muted">' + nuevos.length + ' nuevos esta semana</div></div>' +
+        '<div class="card"><div class="muted">Deuda</div><div class="big ' + (res.deuda > 0 ? 'neg' : '') + '">' + eur(res.deuda) + '</div><div class="muted">' + (res.en_negativo || 0) + ' clientes</div></div>' +
+        '<div class="card"><div class="muted">Partidas con huecos</div><div class="big">' + open.length + '</div></div></div>' +
+        '<div class="grid2"><div class="card"><h3 style="margin-top:0">Hoy en pista</h3>' + (hoy.length ? '<table>' + hoy.map(function (b) {
+          return '<tr class="click" data-r="' + b.id + '"><td>' + fhour(b.inicio) + '</td><td>' + esc(b.pistas ? b.pistas.nombre : '') + '</td><td>' +
+            esc(b.tipo === 'bloqueo' ? (b.notas || 'Bloqueo') : playerName(b.creada_por)) + '</td><td>' + (b.tipo === 'bloqueo' ? '' : b.reserva_jugadores.length + '/' + b.plazas) + '</td></tr>'; }).join('') + '</table>' : '<p class="muted">Nada reservado hoy.</p>') + '</div>' +
+        '<div class="card"><h3 style="margin-top:0">Partidas abiertas con huecos</h3>' + (open.length ? '<table>' + open.map(function (b) {
+          return '<tr class="click" data-r="' + b.id + '"><td>' + fdt(b.inicio) + '</td><td>' + esc(b.pistas ? b.pistas.nombre : '') + '</td><td>niv. ' + v0(b.nivel_min) + '–' + v0(b.nivel_max) +
+            '</td><td><span class="pill lime">' + (b.plazas - b.reserva_jugadores.length) + ' libres</span></td></tr>'; }).join('') + '</table>' : '<p class="muted">Ninguna.</p>') + '</div></div>' +
+        '<div class="card"><h3 style="margin-top:0">Mensajes al club (7 días)</h3>' + (msgs.length ? msgs.map(function (m) {
+          return '<p><b>' + esc(m.de_nombre || '') + '</b> · ' + esc(m.asunto || '') + ' <span class="muted">' + fdt(m.creado) + '</span><br>' + esc(m.texto) + '</p>'; }).join('') : '<p class="muted">Sin mensajes.</p>') +
+        '<p><button class="btn" id="im">Ir a Mensajería</button></p></div>';
+      app.innerHTML = html;
+      document.getElementById('im').onclick = function () { go('mensajes'); };
+      app.onclick = function (ev) { var tr = ev.target.closest('[data-r]'); if (tr) openBooking(tr.dataset.r); };
+    });
+  }
+
+  // ---------------------------------------------------------------- PARTIDAS (todas)
+  var pf = { desde: addDays(today(), -30), hasta: addDays(today(), 30), tipo: '', estado: 'confirmada', q: '' };
+  function partidas() {
+    var s = new Date(pf.desde + 'T00:00:00'), e = new Date(addDays(pf.hasta, 1) + 'T00:00:00');
+    var qy = sb.from('reservas').select(RES_SEL).eq('club_id', club.id).gte('inicio', s.toISOString()).lt('inicio', e.toISOString()).order('inicio', { ascending: false }).limit(1000);
+    if (pf.tipo) qy = qy.eq('tipo', pf.tipo);
+    if (pf.estado) qy = qy.eq('estado', pf.estado);
+    return Promise.all([qy.then(q), loadPlayers(), loadPistas()]).then(function (r) {
+      var list = r[0];
+      function who(b) { return b.reserva_jugadores.map(function (j) { return j.invitado || playerName(j.user_id); }); }
+      function filtered() {
+        var f = pf.q.toLowerCase();
+        return list.filter(function (b) { return !f || (playerName(b.creada_por) + ' ' + who(b).join(' ') + ' ' + (b.notas || '')).toLowerCase().indexOf(f) >= 0; });
+      }
+      app.innerHTML = '<h2>Partidas</h2><div class="row"><input type="date" id="pd1" value="' + pf.desde + '"> → <input type="date" id="pd2" value="' + pf.hasta + '">' +
+        '<select id="ptp"><option value="">Todos los tipos</option><option value="privada">Privadas</option><option value="abierta">Abiertas</option><option value="bloqueo">Bloqueos</option></select>' +
+        '<select id="pes"><option value="confirmada">Confirmadas</option><option value="cancelada">Canceladas</option><option value="">Todas</option></select>' +
+        '<input id="pq" placeholder="Buscar jugador" value="' + esc(pf.q) + '" style="flex:1;min-width:160px"><button class="btn" id="pexp">Exportar a Excel</button></div>' +
+        '<p class="muted" id="pn"></p><div class="card" style="overflow-x:auto"><table><thead><tr><th>Fecha</th><th>Pista</th><th>Tipo</th><th>Abre</th><th>Jugadores</th><th>Precio</th><th>Estado</th></tr></thead><tbody id="pt"></tbody></table></div>';
+      document.getElementById('ptp').value = pf.tipo; document.getElementById('pes').value = pf.estado;
+      function draw() {
+        var l = filtered();
+        document.getElementById('pn').textContent = l.length + ' partidas · ' + eur(l.filter(function (b) { return b.estado === 'confirmada'; }).reduce(function (a, b) { return a + Number(b.precio); }, 0)) + ' en pistas';
+        document.getElementById('pt').innerHTML = l.map(function (b) {
+          return '<tr class="click" data-r="' + b.id + '"><td>' + fdt(b.inicio) + '</td><td>' + esc(b.pistas ? b.pistas.nombre : '') + '</td><td>' + esc(b.tipo) + '</td><td>' +
+            esc(b.tipo === 'bloqueo' ? (b.notas || '') : playerName(b.creada_por)) + '</td><td>' + (b.tipo === 'bloqueo' ? '' : '<span class="pill">' + b.reserva_jugadores.length + '/' + b.plazas + '</span> ' + esc(who(b).join(', '))) +
+            '</td><td>' + eur(b.precio) + '</td><td>' + (b.estado === 'confirmada' ? (new Date(b.inicio) > Date.now() ? '<span class="pill lime">próxima</span>' : 'jugada') : '<span class="pill red">cancelada</span>') + '</td></tr>';
+        }).join('');
+      }
+      draw();
+      document.getElementById('pq').oninput = function () { pf.q = this.value; draw(); };
+      document.getElementById('pd1').onchange = function () { pf.desde = this.value; go('partidas'); };
+      document.getElementById('pd2').onchange = function () { pf.hasta = this.value; go('partidas'); };
+      document.getElementById('ptp').onchange = function () { pf.tipo = this.value; go('partidas'); };
+      document.getElementById('pes').onchange = function () { pf.estado = this.value; go('partidas'); };
+      document.getElementById('pexp').onclick = function () {
+        csv('partidas-' + pf.desde + '-' + pf.hasta, [['Fecha', 'Hora', 'Pista', 'Tipo', 'Abre', 'Jugadores', 'Plazas', 'Precio', 'Estado', 'Notas']].concat(filtered().map(function (b) {
+          return [dayOf(new Date(b.inicio)), fhour(b.inicio), b.pistas ? b.pistas.nombre : '', b.tipo, playerName(b.creada_por), who(b).join(', '), b.reserva_jugadores.length + '/' + b.plazas,
+            String(b.precio).replace('.', ','), b.estado, b.notas]; })));
+      };
+      document.getElementById('pt').onclick = function (ev) { var tr = ev.target.closest('[data-r]'); if (tr) showBooking(list.find(function (x) { return x.id === tr.dataset.r; }), r[2]); };
+    });
+  }
+
+  // ---------------------------------------------------------------- MULTIMEDIA
+  function multimedia() {
+    return Promise.all([
+      sb.from('partidos').select('*').order('fecha', { ascending: false }).limit(200).then(q),
+      sb.from('videos').select('*').order('creado', { ascending: false }).limit(1000).then(q)
+    ]).then(function (r) {
+      var partidosL = r[0], vids = r[1], by = {};
+      vids.forEach(function (v) { (by[v.partido_id] = by[v.partido_id] || []).push(v); });
+      var mb = vids.reduce(function (a, v) { return a + (Number(v.bytes) || 0); }, 0) / 1048576;
+      var TIPO = { resumen: 'Resumen', repeticiones: 'Repeticiones', completo: 'Partido completo' };
+      var html = '<h2>Multimedia</h2><div class="kpis"><div class="card"><div class="muted">Partidos grabados</div><div class="big">' + Object.keys(by).length + '</div></div>' +
+        '<div class="card"><div class="muted">Vídeos</div><div class="big">' + vids.length + '</div></div>' +
+        '<div class="card"><div class="muted">Espacio usado</div><div class="big">' + (mb > 1024 ? (mb / 1024).toFixed(1) + ' GB' : Math.round(mb) + ' MB') + '</div></div></div>' +
+        '<p><a class="btn" href="../" target="_blank">Abrir la plataforma de vídeos</a></p>';
+      var ids = partidosL.map(function (p) { return p.id; });
+      Object.keys(by).forEach(function (k) { if (ids.indexOf(k) < 0) ids.push(k); });
+      ids.forEach(function (id) {
+        var vs = by[id]; if (!vs) return;
+        var p = partidosL.find(function (x) { return x.id === id; }) || {};
+        html += '<div class="card"><div class="row"><b>' + esc((p.equipo_a || '?') + ' vs ' + (p.equipo_b || '?')) + '</b><span class="muted">' +
+          esc([p.resultado, p.club, p.pista].filter(Boolean).join(' · ')) + '</span><span class="muted" style="margin-left:auto">' + (p.fecha ? fdt(p.fecha) : '') + '</span></div><div class="row" style="margin-top:8px">' +
+          vs.map(function (v) {
+            var t = TIPO[v.tipo] || (v.tipo.indexOf('angulo') === 0 ? 'Ángulo ' + v.tipo.slice(7) : v.tipo);
+            return '<span class="pill">' + esc(t) + '</span><a class="btn small" href="' + esc(v.url) + '" target="_blank">Ver</a><a class="btn small" href="' + esc(v.url) + '" download>Descargar</a>' +
+              '<button class="btn small red" data-del="' + v.id + '">Quitar</button>';
+          }).join(' ') + '</div></div>';
+      });
+      if (!vids.length) html += '<p class="muted">Todavía no hay vídeos subidos desde la app.</p>';
+      app.innerHTML = html;
+      app.onclick = function (e) {
+        var d = e.target.closest('[data-del]'); if (!d) return;
+        if (!confirm('¿Quitar este vídeo de la plataforma?')) return;
+        sb.from('videos').delete().eq('id', d.dataset.del).then(q).then(function () { toast('Quitado'); go('multimedia'); }).catch(fail);
+      };
     });
   }
 
   // ---------------------------------------------------------------- PAGOS (solo ejemplo, sin pasarela)
+  function demoPago(concepto) {
+    modal('<h2>Cobrar con tarjeta</h2><p style="color:#FFD60A"><b>MODO EJEMPLO</b> · aún no hay pasarela, no se cobra nada.</p>' +
+      '<label>Concepto</label><input value="' + esc(concepto) + '" style="width:100%"><label>Importe</label><input id="dpi" type="number" step="0.01" value="20">' +
+      '<label>Tarjeta</label><input value="4242 4242 4242 4242" style="width:100%"><div class="row"><input value="12/29" style="width:90px"><input value="123" style="width:70px"></div>' +
+      '<p class="row"><button class="btn lime" id="dpok">Cobrar (ejemplo)</button><button class="btn" id="dpx">Cerrar</button></p>');
+    document.getElementById('dpx').onclick = closeModal;
+    document.getElementById('dpok').onclick = function () {
+      this.textContent = 'Procesando…';
+      setTimeout(function () { closeModal(); toast('Pago de ejemplo aprobado · no se ha cobrado nada'); }, 1200);
+    };
+  }
+
   function pagos() {
     var d = function (n) { var x = new Date(); x.setDate(x.getDate() - n); return x.toISOString().slice(0, 10); };
     var list = [
@@ -597,11 +932,13 @@
       '<p class="muted">Así se verán los cobros con tarjeta, Bizum o Google Pay cuando el club conecte una pasarela (Stripe, Redsys…). Los datos son inventados.</p></div>' +
       '<div class="grid2"><div class="card"><div class="muted">Cobrado (ejemplo)</div><div class="big pos">' + eur(ok.reduce(function (a, p) { return a + p[3]; }, 0)) + '</div></div>' +
       '<div class="card"><div class="muted">Pasarela</div><div class="big neg">Sin conectar</div></div></div>' +
+      '<p><button class="btn lime" id="pgs">Simular un cobro</button></p>' +
       '<div class="card"><table><tr><th>Fecha</th><th>Cliente</th><th>Concepto</th><th>Método</th><th>Importe</th><th>Estado</th></tr>' +
       list.map(function (p) {
         return '<tr><td class="muted">' + p[0] + '</td><td>' + esc(p[1]) + '</td><td>' + esc(p[2]) + '</td><td>' + esc(p[4]) + '</td><td>' + eur(p[3]) +
           '</td><td class="' + col[p[5]] + '">' + p[5] + '</td></tr>';
       }).join('') + '</table></div>';
+    document.getElementById('pgs').onclick = function () { demoPago('Cobro de prueba'); };
   }
 
   // ---------------------------------------------------------------- CLUB
