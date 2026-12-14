@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<!-- Padel Grabber · desarrollada exclusivamente por Antonio Sanchez. Todos los derechos reservados. -->
+<meta name="author" content="Antonio Sanchez">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Padel Grabber · Puerta</title>
+<link rel="icon" href="../app/icon.svg" type="image/svg+xml">
+<script src="../config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+  :root { --navy:#0B1D33; --navy2:#132B4A; --navy3:#1D3A60; --lime:#C6FF00; --grey:#9FB3C8; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; user-select:none; }
+  html, body { margin:0; height:100%; background:var(--navy); color:#fff; font-family:"Roboto Condensed","Arial Narrow",system-ui,sans-serif; }
+  .wrap { max-width:420px; margin:0 auto; padding:24px 20px; text-align:center; }
+  h1 { margin:6px 0; font-size:28px; } .muted { color:var(--grey); }
+  .dots { display:flex; justify-content:center; gap:16px; margin:26px 0; }
+  .dots i { width:22px; height:22px; border-radius:50%; border:2px solid var(--grey); }
+  .dots i.f { background:var(--lime); border-color:var(--lime); }
+  .pad { display:grid; grid-template-columns:repeat(3,1fr); gap:14px; }
+  .pad button { font:inherit; font-size:34px; font-weight:800; height:84px; border-radius:20px; border:1px solid var(--navy3); background:var(--navy2); color:#fff; cursor:pointer; }
+  .pad button:active { background:var(--navy3); }
+  .pad .ok { background:var(--lime); color:var(--navy); }
+  #st { min-height:60px; font-size:26px; font-weight:800; margin-top:20px; }
+  .good { color:var(--lime); } .bad { color:#FF7A6B; }
+  .pick a { display:block; background:var(--navy2); border:1px solid var(--navy3); color:#fff; text-decoration:none; padding:16px; border-radius:14px; margin:10px 0; font-size:20px; font-weight:800; }
+</style>
+</head>
+<body>
+<div class="wrap" id="root"></div>
+<script>
+(function () {
+  var cfg = window.PG_CONFIG || {}, root = document.getElementById('root');
+  var sb = window.supabase.createClient(cfg.supabaseUrl, cfg.anonKey);
+  var pista = new URLSearchParams(location.search).get('pista'), code = '';
+  function esc(s) { var d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
+  if (!pista) {
+    sb.rpc('monitor_pistas').then(function (r) {
+      root.innerHTML = '<div class="pick"><h1>Teclado de la puerta</h1><p class="muted">Elige la pista de esta puerta.</p>' +
+        (r.data || []).map(function (p) { return '<a href="?pista=' + p.id + '">' + esc(p.nombre) + '</a>'; }).join('') + '</div>';
+    });
+    return;
+  }
+  root.innerHTML = '<h1 id="pn">Pista</h1><p class="muted">Escribe el código de tu partida.<br>Lo tienes en la app, en Mis partidas.</p>' +
+    '<div class="dots" id="dots"></div><div class="pad" id="pad">' +
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, '⌫', 0, 'OK'].map(function (k) { return '<button data-k="' + k + '"' + (k === 'OK' ? ' class="ok"' : '') + '>' + k + '</button>'; }).join('') +
+    '</div><div id="st"></div>';
+  sb.rpc('monitor_pistas').then(function (r) {
+    var p = (r.data || []).find(function (x) { return x.id === pista; });
+    if (p) document.getElementById('pn').textContent = p.nombre;
+  });
+  function dots() { document.getElementById('dots').innerHTML = [0, 1, 2, 3].map(function (i) { return '<i' + (i < code.length ? ' class="f"' : '') + '></i>'; }).join(''); }
+  function status(t, cls) { var s = document.getElementById('st'); s.textContent = t; s.className = cls || ''; }
+  dots();
+  document.getElementById('pad').onclick = function (e) {
+    var b = e.target.closest('[data-k]'); if (!b) return;
+    var k = b.dataset.k;
+    if (k === '⌫') code = code.slice(0, -1);
+    else if (k === 'OK') send();
+    else if (code.length < 4) { code += k; if (code.length === 4) setTimeout(send, 150); }
+    dots();
+  };
+  function send() {
+    if (code.length < 4) return;
+    status('Comprobando…');
+    sb.rpc('abrir_puerta', { p_pista: pista, p_codigo: code }).then(function (r) {
+      if (r.error) status(r.error.message, 'bad');
+      else if (r.data) status('✓ Adelante. ¡Buen partido!', 'good');
+      else status('Código no válido ahora', 'bad');
+      code = ''; dots();
+      setTimeout(function () { status(''); }, 5000);
+    });
+  }
+})();
+</script>
+</body>
+</html>

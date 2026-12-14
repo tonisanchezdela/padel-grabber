@@ -164,7 +164,7 @@ class ClubActivity : ComponentActivity() {
 
     // ================================================================== Datos comunes
 
-    private class Club(val id: String, val nombre: String, val abre: LocalTime, val cierra: LocalTime, val duracion: Int, val horasCancelacion: Int)
+    private class Club(val id: String, val nombre: String, val abre: LocalTime, val cierra: LocalTime, val duracion: Int, val horasCancelacion: Int, val puertaAntes: Int = 10)
 
     private class Me(val nombre: String, val nivel: Double, val rol: String, val club: Club)
 
@@ -177,7 +177,7 @@ class ClubActivity : ComponentActivity() {
         val club = Club(
             c.getString("id"), c.optString("nombre"),
             LocalTime.parse(c.optString("abre", "08:00:00")), LocalTime.parse(c.optString("cierra", "23:30:00")),
-            c.optInt("duracion_min", 90), c.optInt("horas_cancelacion", 24)
+            c.optInt("duracion_min", 90), c.optInt("horas_cancelacion", 24), c.optInt("puerta_antes_min", 10)
         )
         return Me(p.optString("nombre"), p.optDouble("nivel", 2.5), p.optString("rol"), club)
     }
@@ -192,7 +192,7 @@ class ClubActivity : ComponentActivity() {
 
     /** Campos de una reserva con sus plazas. */
     private val RES_FIELDS = "id,pista_id,inicio,fin,tipo,precio,plazas,nivel_min,nivel_max,nivel_creador,creada_por,notas," +
-        "pistas(nombre),reserva_jugadores(id,user_id,invitado)"
+        "pistas(nombre),monitores(nombre),reserva_jugadores(id,user_id,invitado)"
 
     private fun reservar(day: LocalDate) {
         selectedDay = day
@@ -261,11 +261,12 @@ class ClubActivity : ComponentActivity() {
                                 val mineIn = seats.any { it.optString("user_id") == uid }
                                 val label = when {
                                     booking.optString("tipo") == "bloqueo" -> "${Fmt.hour(start)} · club"
+                                    booking.optString("tipo") == "entrenamiento" -> "${Fmt.hour(start)} · entreno"
                                     free > 0 -> "${Fmt.hour(start)} · $free libre${if (free > 1) "s" else ""}"
                                     else -> "${Fmt.hour(start)} · completa"
                                 }
                                 val c = slots.chip(label) {
-                                    if (booking.optString("tipo") != "bloqueo") showBooking(booking)
+                                    if (booking.optString("tipo") != "bloqueo" && (booking.optString("tipo") != "entrenamiento" || mineIn)) showBooking(booking)
                                 }
                                 when {
                                     mineIn -> { c.setTextColor(Ui.NAVY); c.background = Ui.rounded(0xFFFFD60A.toInt(), dp(10).toFloat()) }
@@ -434,8 +435,11 @@ class ClubActivity : ComponentActivity() {
         col.card {
             text("${Fmt.day(start)} · ${Fmt.hour(start)}", 17f, if (upcoming) Ui.WHITE else Ui.GREY, bold = true)
             text("${r.optJSONObject("pistas")?.optString("nombre") ?: "Pista"} · " +
-                (if (abierta) "partida abierta · ${Fmt.euros(each)} por plaza" else "reserva privada"), 14f, Ui.GREY)
-            if (opener != null) {
+                (if (abierta) "partida abierta · ${Fmt.euros(each)} por plaza"
+                 else if (r.optString("tipo") == "entrenamiento") "entrenamiento" else "reserva privada"), 14f, Ui.GREY)
+            if (r.optString("tipo") == "entrenamiento") {
+                text("Entrenamiento con ${r.optJSONObject("monitores")?.optString("nombre") ?: "tu monitor"}", 15f, Ui.LIME, bold = true)
+            } else if (opener != null) {
                 text("Abre: ${opener.optString("nombre")}" + (nivelCreador?.let { String.format(Fmt.ES, " · nivel %.2f", it) } ?: ""), 15f, Ui.WHITE, bold = true)
             }
             if (abierta && !r.isNull("nivel_min")) {
@@ -456,6 +460,11 @@ class ClubActivity : ComponentActivity() {
             }
             for (i in seats.size until plazas) text("${i + 1}. ○ Libre", 14f, Ui.GREY)
             if (!upcoming && results != null) resultView(this, r, players, results[r.getString("id")], mineIn)
+            val code = codes0[r.getString("id")]
+            if (upcoming && mineIn && !code.isNullOrBlank() && section == MIS_RESERVAS) {
+                text("🔑 Código de la puerta: $code", 18f, Ui.LIME, bold = true)
+                text("Funciona desde ${me.club.puertaAntes} min antes de empezar hasta el final.", 13f, Ui.GREY)
+            }
             if (upcoming) row {
                 when {
                     creator -> {
@@ -551,6 +560,10 @@ class ClubActivity : ComponentActivity() {
                 "resultados?select=reserva_id,pareja_a,pareja_b,ganador,sets,estado,registrado_por,creado&reserva_id=in.(${ids.joinToString(",")})"
             )).associateBy { it.getString("reserva_id") }
             results0 = results
+            codes0 = try {
+                if (ids.isEmpty()) emptyMap() else objs(ClubApi.list("reserva_codigos?select=reserva_id,codigo&reserva_id=in.(${ids.joinToString(",")})"))
+                    .associate { it.getString("reserva_id") to it.optString("codigo") }
+            } catch (_: Exception) { emptyMap() }
             Triple(me, list, playersFor(list))
         }, failScreen("Mis partidas")) { (me, list, players) ->
             val results = results0
@@ -578,6 +591,7 @@ class ClubActivity : ComponentActivity() {
     // ================================================================== RESULTADOS
 
     @Volatile private var results0: Map<String, JSONObject> = emptyMap()
+    @Volatile private var codes0: Map<String, String> = emptyMap()
 
     private fun idList(a: JSONArray?): List<String> = if (a == null) emptyList() else (0 until a.length()).map { a.getString(it) }
 

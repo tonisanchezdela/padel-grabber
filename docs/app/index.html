@@ -85,7 +85,7 @@
   var APK = 'https://github.com/tonisanchezdela/padel-grabber/releases/latest/download/PadelGrabber.apk';
   var uid = null, me = null, club = null, view = 'menu', creating = false, selDay = null, afterLogin = 'partidas', guiaSel = null;
   var ICONS = {"partidas": "<svg viewBox=\"0 0 24 24\" width=\"34\" height=\"34\"><path d=\"M9.5,2.5a6.5,6.5 0 1,1 0,13a6.5,6.5 0 1,1 0,-13z\" fill=\"none\" stroke=\"#C6FF00\" stroke-width=\"2\"/><path d=\"M14.5,13.5L20.5,19.5\" fill=\"none\" stroke=\"#C6FF00\" stroke-width=\"3\" stroke-linecap=\"round\"/><path d=\"M8,7.5a1,1 0 1,1 0,2a1,1 0 1,1 0,-2z\" fill=\"#C6FF00\"/><path d=\"M11,7.5a1,1 0 1,1 0,2a1,1 0 1,1 0,-2z\" fill=\"#C6FF00\"/><path d=\"M9.5,10.5a1,1 0 1,1 0,2a1,1 0 1,1 0,-2z\" fill=\"#C6FF00\"/><path d=\"M19.5,2a2.5,2.5 0 1,1 0,5a2.5,2.5 0 1,1 0,-5z\" fill=\"#C6FF00\"/></svg>", "entrenos": "<svg viewBox=\"0 0 24 24\" width=\"34\" height=\"34\"><path d=\"M12,5.5a7.5,7.5 0 1,1 0,15a7.5,7.5 0 1,1 0,-15z\" fill=\"none\" stroke=\"#C6FF00\" stroke-width=\"2\"/><path d=\"M9.5,1.5h5v2.2h-5z\" fill=\"#C6FF00\"/><path d=\"M12,13L12,9\" fill=\"none\" stroke=\"#C6FF00\" stroke-width=\"2\" stroke-linecap=\"round\"/><path d=\"M18.2,6.2L19.6,4.8\" fill=\"none\" stroke=\"#C6FF00\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg>", "multimedia": "<svg viewBox=\"0 0 24 24\" width=\"34\" height=\"34\"><path d=\"M3,5.5h18v13h-18z\" fill=\"none\" stroke=\"#C6FF00\" stroke-width=\"2\" stroke-linejoin=\"round\"/><path d=\"M10,9l5.5,3l-5.5,3z\" fill=\"#C6FF00\"/><path d=\"M6,20.5h12v1.5h-12z\" fill=\"#C6FF00\"/></svg>", "yo": "<svg viewBox=\"0 0 24 24\" width=\"34\" height=\"34\"><path d=\"M12,3.5a4.2,4.2 0 1,1 0,8.4a4.2,4.2 0 1,1 0,-8.4z\" fill=\"none\" stroke=\"#C6FF00\" stroke-width=\"2\"/><path d=\"M4,21c0,-4.5 3.6,-7 8,-7s8,2.5 8,7\" fill=\"none\" stroke=\"#C6FF00\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg>"};
-  var RES = 'id,pista_id,inicio,fin,tipo,estado,precio,plazas,nivel_min,nivel_max,nivel_creador,creada_por,notas,pistas(nombre),reserva_jugadores(id,user_id,invitado)';
+  var RES = 'id,pista_id,inicio,fin,tipo,estado,precio,plazas,nivel_min,nivel_max,nivel_creador,creada_por,notas,pistas(nombre),monitores(nombre),reserva_jugadores(id,user_id,invitado)';
 
   // ------------------------------------------------------------ utilidades
   function esc(s) { var d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
@@ -363,6 +363,7 @@
   }
 
   // ------------------------------------------------------------ tarjeta de reserva con 4 plazas
+  var CODES = {};
   function card(r, P, upcoming, RS) {
     var seats = r.reserva_jugadores || [], plazas = r.plazas || 4, free = plazas - seats.length;
     var abierta = r.tipo === 'abierta', creator = r.creada_por === uid;
@@ -370,9 +371,9 @@
     var each = Number(r.precio) / plazas, op = P[r.creada_por];
     var nc = r.nivel_creador != null ? r.nivel_creador : (op ? op.nivel : null);
     var h = '<div class="card"><b style="font-size:18px">' + fday(r.inicio) + ' · ' + fhour(r.inicio) + '</b>' +
-      '<p class="muted">' + esc(r.pistas ? r.pistas.nombre : 'Pista') + ' · ' + (abierta ? 'partida abierta · ' + eur(each) + ' por plaza' : 'reserva privada') +
+      '<p class="muted">' + esc(r.pistas ? r.pistas.nombre : 'Pista') + ' · ' + (abierta ? 'partida abierta · ' + eur(each) + ' por plaza' : r.tipo === 'entrenamiento' ? '<b class="lime">entrenamiento con ' + esc(r.monitores ? r.monitores.nombre : 'monitor') + '</b>' : 'reserva privada') +
       (r.estado === 'cancelada' ? ' · <span class="neg">cancelada</span>' : '') + '</p>';
-    if (op) h += '<p><b>Abre: ' + esc(op.nombre) + (nc != null ? ' · nivel ' + niv(nc) : '') + '</b></p>';
+    if (op && r.tipo !== 'entrenamiento') h += '<p><b>Abre: ' + esc(op.nombre) + (nc != null ? ' · nivel ' + niv(nc) : '') + '</b></p>';
     if (abierta && r.nivel_min != null) h += '<p class="lime">Pueden apuntarse niveles ' + niv(r.nivel_min) + ' – ' + niv(r.nivel_max) + '</p>';
     h += '<p><b class="' + (free > 0 ? 'lime' : 'muted') + '">Plazas ' + seats.length + '/' + plazas + '</b></p>';
     seats.forEach(function (s, i) {
@@ -405,6 +406,8 @@
         h += '<button class="chip prim" data-a="resultado" data-r="' + r.id + '" style="margin-top:8px">Poner resultado</button>';
       }
     }
+    if (upcoming && CODES[r.id] && mineIn) h += '<p style="margin-top:8px">🔑 Código de la puerta: <b class="lime" style="font-size:20px;letter-spacing:3px">' + CODES[r.id] +
+      '</b><br><span class="muted">Funciona desde ' + (club.puerta_antes_min != null ? club.puerta_antes_min : 10) + ' min antes de empezar hasta el final.</span></p>';
     if (upcoming && r.estado !== 'cancelada') {
       h += '<div style="margin-top:8px">';
       var id = ' data-r="' + r.id + '"';
@@ -547,9 +550,9 @@
           else if (!b) h += '<button class="chip prim" data-new="' + p.id + '" data-t="' + st.toISOString() + '" data-n="' + esc(p.nombre) + '">' + hh + '</button>';
           else {
             var free = (b.plazas || 4) - b.reserva_jugadores.length, mine = b.reserva_jugadores.some(function (x) { return x.user_id === uid; });
-            var lab = b.tipo === 'bloqueo' ? hh + ' · club' : free > 0 ? hh + ' · ' + free + ' libre' + (free > 1 ? 's' : '') : hh + ' · completa';
+            var lab = b.tipo === 'bloqueo' ? hh + ' · club' : b.tipo === 'entrenamiento' ? hh + ' · entreno' : free > 0 ? hh + ' · ' + free + ' libre' + (free > 1 ? 's' : '') : hh + ' · completa';
             var cls = mine ? 'mine' : (b.tipo === 'abierta' && free > 0) ? 'open' : 'full';
-            h += '<button class="chip ' + cls + '"' + (b.tipo === 'bloqueo' ? '' : ' data-see="' + b.id + '"') + '>' + lab + '</button>';
+            h += '<button class="chip ' + cls + '"' + (b.tipo === 'bloqueo' || (b.tipo === 'entrenamiento' && !mine) ? '' : ' data-see="' + b.id + '"') + '>' + lab + '</button>';
           }
         });
         h += '</div></div>';
@@ -599,9 +602,11 @@
       if (!ids.length) return [[], {}, {}];
       return Promise.all([
         sb.from('reservas').select(RES).in('id', ids).eq('estado', 'confirmada').order('inicio').then(q),
-        sb.from('resultados').select('reserva_id,pareja_a,pareja_b,ganador,sets,estado,registrado_por,creado').in('reserva_id', ids).then(q)
+        sb.from('resultados').select('reserva_id,pareja_a,pareja_b,ganador,sets,estado,registrado_por,creado').in('reserva_id', ids).then(q),
+        sb.from('reserva_codigos').select('reserva_id,codigo').in('reserva_id', ids).then(q).catch(function () { return []; })
       ]).then(function (y) {
         var RS = {}; y[1].forEach(function (z) { RS[z.reserva_id] = z; });
+        CODES = {}; y[2].forEach(function (z) { CODES[z.reserva_id] = z.codigo; });
         return playersFor(y[0]).then(function (P) { return [y[0], P, RS]; });
       });
     }).then(function (x) {

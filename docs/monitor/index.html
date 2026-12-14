@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<!-- Padel Grabber · desarrollada exclusivamente por Antonio Sanchez. Todos los derechos reservados. -->
+<meta name="author" content="Antonio Sanchez">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Padel Grabber · Monitor de pista</title>
+<link rel="icon" href="../app/icon.svg" type="image/svg+xml">
+<script src="../config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+  :root { --navy:#0B1D33; --navy2:#132B4A; --navy3:#1D3A60; --lime:#C6FF00; --grey:#9FB3C8; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:radial-gradient(ellipse at top, #16365c 0%, var(--navy) 60%); color:#fff;
+    font-family:"Roboto Condensed","Arial Narrow",system-ui,sans-serif; overflow:hidden; }
+  .top { display:flex; align-items:center; gap:2vw; padding:3vh 4vw; }
+  .ball { width:6vh; height:6vh; border-radius:50%; background:var(--lime); position:relative; overflow:hidden; flex:none; }
+  .ball:before,.ball:after { content:""; position:absolute; top:12%; width:68%; height:76%; border:.5vh solid #fff; border-radius:50%; }
+  .ball:before { left:-46%; } .ball:after { right:-46%; }
+  .brand { font-weight:800; font-size:4vh; } .brand b { color:var(--lime); }
+  .pista { margin-left:auto; font-size:5vh; font-weight:800; }
+  .clock { font-size:5vh; font-weight:800; color:var(--lime); margin-left:3vw; font-variant-numeric:tabular-nums; }
+  .main { position:absolute; inset:16vh 4vw 14vh; display:flex; flex-direction:column; justify-content:center; align-items:center; text-align:center; }
+  .msg { font-size:7.5vh; font-weight:800; line-height:1.1; max-width:90vw; }
+  .players { display:flex; gap:2vw; margin-top:5vh; flex-wrap:wrap; justify-content:center; }
+  .players div { background:var(--navy2); border:.3vh solid var(--navy3); border-radius:2vh; padding:2vh 3vw; font-size:5vh; font-weight:800; }
+  .time { margin-top:5vh; font-size:4.5vh; color:var(--grey); }
+  .time b { color:var(--lime); font-size:7vh; font-variant-numeric:tabular-nums; }
+  .bottom { position:absolute; left:4vw; right:4vw; bottom:4vh; display:flex; justify-content:space-between; color:var(--grey); font-size:3vh; }
+  .pick { max-width:700px; margin:10vh auto; padding:0 20px; }
+  .pick a { display:block; background:var(--navy2); border:1px solid var(--navy3); color:#fff; text-decoration:none; padding:18px; border-radius:14px; margin:10px 0; font-size:22px; font-weight:800; }
+  .bar { height:1.2vh; background:var(--navy3); border-radius:1vh; overflow:hidden; width:60vw; margin:2vh auto 0; }
+  .bar i { display:block; height:100%; background:var(--lime); width:0; }
+  #fs { position:fixed; right:12px; bottom:12px; opacity:.25; background:none; border:1px solid var(--grey); color:var(--grey); border-radius:8px; padding:6px 10px; cursor:pointer; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<button id="fs">Pantalla completa</button>
+<script>
+(function () {
+  var cfg = window.PG_CONFIG || {}, root = document.getElementById('root');
+  var sb = window.supabase.createClient(cfg.supabaseUrl, cfg.anonKey);
+  var pista = new URLSearchParams(location.search).get('pista'), data = null;
+  function esc(s) { var d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
+  function hm(d) { return new Date(d).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }); }
+  function mmss(ms) { ms = Math.max(0, ms); var m = Math.floor(ms / 60000), s = Math.floor(ms % 60000 / 1000); return m + ':' + ('0' + s).slice(-2); }
+  document.getElementById('fs').onclick = function () { (document.documentElement.requestFullscreen || function () {}).call(document.documentElement); };
+  try { navigator.wakeLock && navigator.wakeLock.request('screen'); } catch (e) {}
+
+  if (!pista) {
+    sb.rpc('monitor_pistas').then(function (r) {
+      root.innerHTML = '<div class="pick"><h1>Monitor de pista</h1><p style="color:#9FB3C8">Elige la pista de esta pantalla. Guarda la dirección para abrirla siempre igual.</p>' +
+        (r.data || []).map(function (p) { return '<a href="?pista=' + p.id + '">' + esc(p.nombre) + ' <span style="color:#9FB3C8;font-weight:400">· ' + esc(p.club) + '</span></a>'; }).join('') + '</div>';
+    });
+    return;
+  }
+  root.innerHTML = '<div class="top"><div class="ball"></div><div class="brand">PADEL <b>GRABBER</b></div><div class="pista" id="pn"></div><div class="clock" id="ck"></div></div>' +
+    '<div class="main"><div class="msg" id="msg">Cargando…</div><div class="players" id="pl"></div><div class="time" id="tm"></div></div>' +
+    '<div class="bottom"><span id="cl"></span><span id="nx"></span></div>';
+  function load() {
+    sb.rpc('monitor_pista', { p_pista: pista }).then(function (r) { if (r.data) { data = r.data; draw(); } });
+  }
+  function draw() {
+    if (!data) return;
+    document.getElementById('pn').textContent = data.pista || '';
+    document.getElementById('cl').textContent = data.club || '';
+    document.getElementById('msg').textContent = data.mensaje || '';
+    var now = Date.now(), ini = data.inicio ? new Date(data.inicio).getTime() : null, fin = data.fin ? new Date(data.fin).getTime() : null;
+    document.getElementById('pl').innerHTML = (data.jugadores || []).map(function (j) { return '<div>' + esc(j) + '</div>'; }).join('');
+    var t = '';
+    if (ini && now < ini) t = 'Empieza en <b>' + mmss(ini - now) + '</b>';
+    else if (fin && now < fin) t = 'Quedan <b>' + mmss(fin - now) + '</b><div class="bar"><i style="width:' + Math.min(100, (now - ini) / (fin - ini) * 100) + '%"></i></div>';
+    else if (fin) t = 'Partida terminada. ¡Gracias por jugar!';
+    document.getElementById('tm').innerHTML = t;
+    document.getElementById('nx').textContent = data.siguiente && (!ini || new Date(data.siguiente).getTime() !== ini) ? 'Siguiente partida: ' + hm(data.siguiente) : '';
+  }
+  setInterval(function () { document.getElementById('ck').textContent = new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }); draw(); }, 1000);
+  load(); setInterval(load, 15000);
+})();
+</script>
+</body>
+</html>

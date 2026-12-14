@@ -48,7 +48,7 @@
   .slots td { text-align:center; padding:4px; }
   .slot { border-radius:8px; padding:7px 4px; font-size:13px; cursor:pointer; min-width:110px; }
   .slot.free { background:rgba(198,255,0,.12); color:var(--lime); border:1px dashed rgba(198,255,0,.5); }
-  .slot.priv { background:#1f6feb; } .slot.open { background:#8957e5; } .slot.block { background:#6e7681; }
+  .slot.priv { background:#1f6feb; } .slot.open { background:#8957e5; } .slot.block { background:#6e7681; } .slot.train { background:#1a7f4b; }
   .slot.past { opacity:.35; cursor:default; }
   .modal { position:fixed; inset:0; background:rgba(0,0,0,.7); display:none; align-items:flex-start; justify-content:center; z-index:20; padding:40px 12px; overflow:auto; }
   .modal.on { display:flex; }
@@ -63,6 +63,10 @@
   .tabs2 button.on { background:var(--lime); color:var(--navy); }
   .back { cursor:pointer; color:var(--lime); font-weight:800; margin-bottom:8px; display:inline-block; }
   ol.seats li { margin:4px 0; }
+  .domogrid { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px; }
+  .domo { display:flex; align-items:center; gap:10px; border:1px solid var(--navy3); border-radius:12px; padding:10px; background:var(--navy); }
+  .domo.on { border-color:var(--lime); background:rgba(198,255,0,.08); }
+  .domo .di { font-size:24px; } .domo button { margin-left:auto; }
   .launch { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px; margin:4px 0 18px; }
   .launch button { background:var(--navy2); border:1px solid var(--navy3); color:#fff; border-radius:14px; padding:14px 10px; cursor:pointer;
     font:inherit; font-weight:800; font-size:15px; display:flex; flex-direction:column; align-items:center; gap:6px; }
@@ -91,7 +95,7 @@
   var app = document.getElementById('app');
   var me = null, club = null, tab = 'inicio';
   var TABS = [
-    ['inicio', 'Inicio'], ['reservas', 'Planificación'], ['partidas', 'Partidas'], ['clasif', 'Clasificación'], ['abiertas', 'Partidas abiertas'],
+    ['inicio', 'Inicio'], ['reservas', 'Planificación'], ['partidas', 'Partidas'], ['clasif', 'Clasificación'], ['entrenos', 'Entrenamientos'], ['domotica', 'Domótica'], ['abiertas', 'Partidas abiertas'],
     ['socios', 'Clientes'], ['economia', 'Economía'], ['pagos', 'Pagos (ejemplo)'], ['mensajes', 'Mensajería'],
     ['correos', 'Correos'], ['multimedia', 'Multimedia'], ['noticias', 'Noticias'], ['promos', 'Promociones'],
     ['catalogo', 'Pistas y precios'], ['club', 'Club']
@@ -142,7 +146,7 @@
   }
   var RES_SEL = '*, pistas(nombre), reserva_jugadores(id,user_id,invitado,importe,pagado_con)';
   function openBooking(id) {
-    Promise.all([sb.from('reservas').select(RES_SEL).eq('id', id).single().then(q), loadPistas(), loadPlayers()])
+    Promise.all([sb.from('reservas').select(RES_SEL).eq('id', id).single().then(q), loadPistas(), loadPlayers(), monitores ? null : loadMonitores()])
       .then(function (r) { showBooking(r[0], r[1]); }).catch(fail);
   }
 
@@ -201,7 +205,7 @@
     tab = t; drawNav();
     app.onclick = null;
     app.innerHTML = '<p class="muted">Cargando…</p>';
-    var f = { inicio: inicio, reservas: reservas, partidas: partidas, clasif: clasif, abiertas: abiertas, socios: socios, economia: economia,
+    var f = { inicio: inicio, reservas: reservas, partidas: partidas, clasif: clasif, entrenos: entrenos, domotica: domotica, abiertas: abiertas, socios: socios, economia: economia,
       mensajes: mensajes, correos: correos, multimedia: multimedia, noticias: noticias, promos: promos, catalogo: catalogo,
       pagos: pagos, club: clubData, ficha: function () { return ficha(fichaId); } }[t];
     Promise.resolve().then(f).catch(function (e) {
@@ -229,6 +233,19 @@
     });
   }
   function playerName(id) { var p = (players || []).find(function (x) { return x.id === id; }); return p ? p.nombre : '—'; }
+  var monitores = null;
+  function loadMonitores() {
+    return sb.from('monitores').select('*').eq('club_id', club.id).order('nombre').then(q).then(function (m) { monitores = m; return m; });
+  }
+  function monitorName(id) { var m = (monitores || []).find(function (x) { return x.id === id; }); return m ? m.nombre : 'monitor'; }
+  function monitorOptions(sel) {
+    return (monitores || []).filter(function (m) { return m.activo || m.id === sel; }).map(function (m) { return '<option value="' + m.id + '"' + (m.id === sel ? ' selected' : '') + '>' + esc(m.nombre) + '</option>'; }).join('');
+  }
+  function slotWho(b) {
+    if (b.tipo === 'bloqueo') return b.notas || 'Bloqueo';
+    if (b.tipo === 'entrenamiento') return 'Entreno · ' + monitorName(b.monitor_id);
+    return playerName(b.creada_por);
+  }
   function playerOptions(sel) {
     return (players || []).map(function (p) { return '<option value="' + p.id + '"' + (p.id === sel ? ' selected' : '') + '>' + esc(p.nombre + ' · ' + (p.email || '')) + '</option>'; }).join('');
   }
@@ -241,7 +258,7 @@
       sb.from('pistas').select('*').eq('club_id', club.id).eq('activa', true).order('orden').then(q),
       sb.from('reservas').select('*, reserva_jugadores(id,user_id,invitado,importe,pagado_con)').eq('club_id', club.id).eq('estado', 'confirmada')
         .lt('inicio', end.toISOString()).gt('fin', start.toISOString()).then(q),
-      loadPlayers()
+      loadPlayers(), loadMonitores()
     ]).then(function (r) {
       var pistas = r[0], res = r[1];
       var dur = club.duracion_min, slots = [];
@@ -249,7 +266,7 @@
       while (t.getTime() + dur * 60000 <= close.getTime()) { slots.push(new Date(t)); t = new Date(t.getTime() + dur * 60000); }
       var html = '<h2>Planificación</h2><div class="row"><button class="btn" id="dprev">◀</button><input type="date" id="dsel" value="' + day + '">' +
         '<button class="btn" id="dnext">▶</button><button class="btn" id="dtoday">Hoy</button>' +
-        '<span class="muted">Turnos de ' + dur + ' min. Verde: libre · Azul: privada · Morado: partida abierta · Gris: bloqueo</span></div>';
+        '<span class="muted">Turnos de ' + dur + ' min. Verde: libre · Azul: privada · Morado: partida abierta · Verde oscuro: entrenamiento · Gris: bloqueo</span></div>';
       html += '<div class="card" style="overflow-x:auto;margin-top:12px"><table class="slots"><tr><th>Hora</th>' +
         pistas.map(function (p) { return '<th>' + esc(p.nombre) + '</th>'; }).join('') + '</tr>';
       var now = Date.now();
@@ -259,8 +276,8 @@
         pistas.forEach(function (p) {
           var b = res.find(function (x) { return x.pista_id === p.id && new Date(x.inicio) < e && new Date(x.fin) > s; });
           if (b) {
-            var cls = b.tipo === 'abierta' ? 'open' : b.tipo === 'bloqueo' ? 'block' : 'priv';
-            var who = b.tipo === 'bloqueo' ? (b.notas || 'Bloqueo') : playerName(b.creada_por);
+            var cls = b.tipo === 'abierta' ? 'open' : b.tipo === 'bloqueo' ? 'block' : b.tipo === 'entrenamiento' ? 'train' : 'priv';
+            var who = slotWho(b);
             var extra = b.tipo === 'bloqueo' ? '' : ' · ' + b.reserva_jugadores.length + '/' + b.plazas;
             html += '<td><div class="slot ' + cls + '" data-r="' + b.id + '">' + esc(who) + extra + '</div></td>';
           } else {
@@ -285,19 +302,39 @@
   function shiftDay(d, n) { var x = new Date(d + 'T12:00:00'); x.setDate(x.getDate() + n); return x.toISOString().slice(0, 10); }
 
   function newBooking(pista, inicio, pistas) {
+    if (!monitores) return loadMonitores().then(function () { newBooking(pista, inicio, pistas); }).catch(fail);
     var p = pistas.find(function (x) { return x.id === pista; });
     modal('<h2>' + esc(p.nombre) + ' · ' + fdt(inicio) + '</h2>' +
-      '<label>Tipo</label><select id="bt"><option value="privada">Reserva privada para un socio</option><option value="abierta">Partida abierta (la crea un socio)</option><option value="bloqueo">Bloquear la pista (clases, torneo, mantenimiento…)</option></select>' +
+      '<label>Tipo</label><select id="bt"><option value="privada">Reserva privada para un socio</option><option value="abierta">Partida abierta (la crea un socio)</option><option value="entrenamiento">Entrenamiento con un monitor</option><option value="bloqueo">Bloquear la pista (torneo, mantenimiento…)</option></select>' +
+      '<div id="bent" style="display:none"><label>Monitor</label>' + ((monitores || []).some(function (m) { return m.activo; }) ? '<select id="bm" style="width:100%">' + monitorOptions() + '</select>' :
+        '<p class="neg">Primero añade un monitor en la pestaña Entrenamientos.</p>') +
+      '<div class="row"><div><label>Alumnos (plazas)</label><input id="bmp" type="number" min="1" max="8" value="4" style="width:90px"></div>' +
+      '<div><label>Precio por alumno (€)</label><input id="bmpr" type="number" step="0.5" min="0" value="0" style="width:110px"></div>' +
+      '<div><label>Repetir (semanas)</label><input id="bms" type="number" min="1" max="52" value="1" style="width:90px"></div></div>' +
+      '<p class="muted">Con «Repetir» se crea el mismo entrenamiento a la misma hora durante varias semanas. Después, abre cada uno para apuntar a los alumnos.</p></div>' +
       '<div id="bwho"><label>Jugador</label><select id="bu" style="width:100%">' + playerOptions() + '</select>' +
       '<label>Pago</label><select id="bp"><option value="recepcion">En recepción</option><option value="monedero">Con su monedero</option><option value="bono">Con su bono (solo partida abierta)</option></select>' +
       '<label>Plazas que ocupa (de 4)</label><select id="bpl"><option>1</option><option>2</option><option>3</option><option>4</option></select>' +
       '<label>Nombres de sus acompañantes (separados por comas, opcional)</label><input id="binv" style="width:100%"></div>' +
       '<label>Notas</label><input id="bn" style="width:100%" placeholder="Opcional">' +
       '<p class="row"><button class="btn lime" id="bok">Guardar</button><button class="btn" id="bx">Cerrar</button></p>');
-    document.getElementById('bt').onchange = function () { document.getElementById('bwho').style.display = this.value === 'bloqueo' ? 'none' : 'block'; };
+    document.getElementById('bt').onchange = function () {
+      document.getElementById('bwho').style.display = (this.value === 'bloqueo' || this.value === 'entrenamiento') ? 'none' : 'block';
+      document.getElementById('bent').style.display = this.value === 'entrenamiento' ? 'block' : 'none';
+    };
     document.getElementById('bx').onclick = closeModal;
     document.getElementById('bok').onclick = function () {
       var tipo = val('bt');
+      if (tipo === 'entrenamiento') {
+        if (!$id('bm')) return toast('Primero añade un monitor', true);
+        rpc('crear_entrenamiento', { p_pista: pista, p_inicio: inicio, p_monitor: val('bm'), p_plazas: parseInt(val('bmp'), 10) || 4,
+          p_precio_alumno: parseFloat(val('bmpr')) || 0, p_notas: val('bn') || null, p_semanas: parseInt(val('bms'), 10) || 1 }).then(function (r) {
+          closeModal();
+          toast(r.creados + ' entrenamiento' + (r.creados === 1 ? '' : 's') + ' creado' + (r.creados === 1 ? '' : 's') + (r.ocupadas && r.ocupadas.length ? ' · ocupado: ' + r.ocupadas.join(', ') : ''), r.ocupadas && r.ocupadas.length && !r.creados);
+          go(tab);
+        }).catch(fail);
+        return;
+      }
       var params = { p_pista: pista, p_inicio: inicio, p_tipo: tipo, p_notas: val('bn') || null };
       if (tipo !== 'bloqueo') {
         params.p_para = val('bu'); params.p_pago = val('bp'); params.p_plazas = parseInt(val('bpl'), 10) || 1;
@@ -353,10 +390,11 @@
     var html = '<h2>' + esc(p ? p.nombre : 'Pista') + ' · ' + fdt(b.inicio) + '</h2>' +
       '<p><span class="pill">' + esc(b.tipo) + '</span> ' + (activa ? '' : '<span class="pill red">CANCELADA</span> ') + 'Precio pista: ' + eur(b.precio) + '</p>' +
       (b.notas ? '<p class="muted">Notas: ' + esc(b.notas) + '</p>' : '');
+    if (b.tipo === 'entrenamiento') html += '<p style="color:#fff"><b>Entrenamiento con ' + esc(monitorName(b.monitor_id)) + '</b> · ' + eur(b.plazas ? b.precio / b.plazas : 0) + ' por alumno</p>';
     if (b.tipo !== 'bloqueo') {
-      html += '<p class="muted">Abre: ' + esc(playerName(b.creada_por)) + (b.nivel_creador != null ? ' · nivel ' + b.nivel_creador : '') +
-        (b.nivel_min != null ? ' · pueden apuntarse ' + b.nivel_min + '–' + b.nivel_max : '') + '</p>' +
-        '<h3>Plazas ' + seats.length + '/' + (b.plazas || 4) + '</h3><ol class="seats">' + jug + '</ol>';
+      if (b.tipo !== 'entrenamiento') html += '<p class="muted">Abre: ' + esc(playerName(b.creada_por)) + (b.nivel_creador != null ? ' · nivel ' + b.nivel_creador : '') +
+        (b.nivel_min != null ? ' · pueden apuntarse ' + b.nivel_min + '–' + b.nivel_max : '') + '</p>';
+      html += '<h3>' + (b.tipo === 'entrenamiento' ? 'Alumnos ' : 'Plazas ') + seats.length + '/' + (b.plazas || 4) + '</h3><ol class="seats">' + jug + '</ol>';
       if (activa && seats.length < (b.plazas || 4)) html += '<h3>Apuntar</h3><div class="row"><select id="aj" style="flex:1">' + playerOptions() + '</select>' +
         '<select id="ajp"><option value="recepcion">Paga en recepción</option><option value="monedero">Su monedero</option><option value="bono">Su bono</option></select></div>' +
         '<div class="row" style="margin-top:6px"><input id="aji" placeholder="Nombre del acompañante (vacío = el propio cliente)" style="flex:1"><button class="btn lime" id="ajok">Apuntar</button></div>';
@@ -366,12 +404,12 @@
       html += '<h3>Mover</h3><div class="row"><input type="date" id="mvd" value="' + d0 + '"><select id="mvp">' +
         pistas.filter(function (x) { return x.activa; }).map(function (x) { return '<option value="' + x.id + '"' + (x.id === b.pista_id ? ' selected' : '') + '>' + esc(x.nombre) + '</option>'; }).join('') +
         '</select><select id="mvh"></select><button class="btn" id="mvok">Mover</button></div>' +
-        '<h3>Editar</h3><div class="row"><select id="edt"><option value="privada">Privada</option><option value="abierta">Partida abierta</option><option value="bloqueo">Bloqueo</option></select>' +
+        '<h3>Editar</h3><div class="row"><select id="edt"><option value="privada">Privada</option><option value="abierta">Partida abierta</option><option value="entrenamiento">Entrenamiento</option><option value="bloqueo">Bloqueo</option></select>' +
         '<input id="edmin" type="number" step="0.25" min="0" max="7" placeholder="Nivel mín." value="' + v0(b.nivel_min) + '" style="width:100px">' +
         '<input id="edmax" type="number" step="0.25" min="0" max="7" placeholder="Nivel máx." value="' + v0(b.nivel_max) + '" style="width:100px"></div>' +
         '<div class="row" style="margin-top:6px"><input id="edn" placeholder="Notas" value="' + esc(v0(b.notas)) + '" style="flex:1"><button class="btn" id="edok">Guardar cambios</button></div>';
     }
-    if (activa && b.tipo !== 'bloqueo' && new Date(b.inicio) < new Date()) html += '<h3>Resultado (partido a 3 sets)</h3><div id="resbox" class="muted">Cargando…</div>';
+    if (activa && b.tipo !== 'bloqueo' && b.tipo !== 'entrenamiento' && new Date(b.inicio) < new Date()) html += '<h3>Resultado (partido a 3 sets)</h3><div id="resbox" class="muted">Cargando…</div>';
     html += '<p class="row">' + (activa ? '<button class="btn red" id="bc">Cancelar reserva (devuelve el dinero)</button>' : '') + '<button class="btn" id="bx">Cerrar</button></p>';
     modal(html);
     if ($id('resbox')) resultBox(b);
@@ -842,11 +880,12 @@
       sb.from('reservas').select(RES_SEL).eq('club_id', club.id).eq('estado', 'confirmada').eq('tipo', 'abierta').gte('inicio', new Date().toISOString()).order('inicio').limit(30).then(q),
       sb.from('mensajes').select('*').eq('club_id', club.id).is('para', null).eq('a_todos', false).gte('creado', week).order('creado', { ascending: false }).then(q),
       loadPlayers(true), loadPistas(),
-      sb.from('resultados').select('reserva_id').eq('club_id', club.id).eq('estado', 'pendiente').then(q).catch(function () { return []; })
+      sb.from('resultados').select('reserva_id').eq('club_id', club.id).eq('estado', 'pendiente').then(q).catch(function () { return []; }),
+      loadMonitores().catch(function () { return []; })
     ]).then(function (r) {
       var res = r[0] || {}, hoy = r[1], open = r[2].filter(function (b) { return b.reserva_jugadores.length < b.plazas; }), msgs = r[3];
       var nuevos = players.filter(function (p) { return p.creado && p.creado >= week; });
-      var ICON = { reservas: ['📅', 'Pistas del día'], partidas: ['🎾', 'Histórico completo'], clasif: ['🏆', 'Ligas, puntos y resultados'], abiertas: ['🙋', 'Con plazas libres'], socios: ['👥', 'Fichas y datos'],
+      var ICON = { reservas: ['📅', 'Pistas del día'], partidas: ['🎾', 'Histórico completo'], clasif: ['🏆', 'Ligas, puntos y resultados'], entrenos: ['🧑‍🏫', 'Clases con monitor'], domotica: ['💡', 'Luces, cámaras, puerta y monitor'], abiertas: ['🙋', 'Con plazas libres'], socios: ['👥', 'Fichas y datos'],
         economia: ['💶', 'Caja y resumen'], pagos: ['💳', 'Cobros (ejemplo)'], mensajes: ['✉️', 'A uno o a todos'], correos: ['📧', 'Listas de correo'],
         multimedia: ['🎬', 'Vídeos del club'], noticias: ['📰', 'Para los jugadores'], promos: ['🏷️', 'Ofertas y códigos'], catalogo: ['⚙️', 'Tarifas, bonos, cuotas'], club: ['🏟️', 'Horario y normas'] };
       var launch = '<div class="launch" id="launch">' + TABS.filter(function (t) { return t[0] !== 'inicio' && (isAdmin() || ['catalogo', 'club'].indexOf(t[0]) < 0); }).map(function (t) {
@@ -862,7 +901,7 @@
         '<div class="card" data-go="clasif" style="cursor:pointer"><div class="muted">Resultados por confirmar</div><div class="big">' + (r[6] || []).length + '</div></div></div>' +
         '<div class="grid2"><div class="card"><h3 style="margin-top:0">Hoy en pista</h3>' + (hoy.length ? '<table>' + hoy.map(function (b) {
           return '<tr class="click" data-r="' + b.id + '"><td>' + fhour(b.inicio) + '</td><td>' + esc(b.pistas ? b.pistas.nombre : '') + '</td><td>' +
-            esc(b.tipo === 'bloqueo' ? (b.notas || 'Bloqueo') : playerName(b.creada_por)) + '</td><td>' + (b.tipo === 'bloqueo' ? '' : b.reserva_jugadores.length + '/' + b.plazas) + '</td></tr>'; }).join('') + '</table>' : '<p class="muted">Nada reservado hoy.</p>') + '</div>' +
+            esc(slotWho(b)) + '</td><td>' + (b.tipo === 'bloqueo' ? '' : b.reserva_jugadores.length + '/' + b.plazas) + '</td></tr>'; }).join('') + '</table>' : '<p class="muted">Nada reservado hoy.</p>') + '</div>' +
         '<div class="card"><h3 style="margin-top:0">Partidas abiertas con huecos</h3>' + (open.length ? '<table>' + open.map(function (b) {
           return '<tr class="click" data-r="' + b.id + '"><td>' + fdt(b.inicio) + '</td><td>' + esc(b.pistas ? b.pistas.nombre : '') + '</td><td>niv. ' + v0(b.nivel_min) + '–' + v0(b.nivel_max) +
             '</td><td><span class="pill lime">' + (b.plazas - b.reserva_jugadores.length) + ' libres</span></td></tr>'; }).join('') + '</table>' : '<p class="muted">Ninguna.</p>') + '</div></div>' +
@@ -885,10 +924,10 @@
     var qy = sb.from('reservas').select(RES_SEL).eq('club_id', club.id).gte('inicio', s.toISOString()).lt('inicio', e.toISOString()).order('inicio', { ascending: false }).limit(1000);
     if (pf.tipo) qy = qy.eq('tipo', pf.tipo);
     if (pf.estado) qy = qy.eq('estado', pf.estado);
-    return Promise.all([qy.then(q), loadPlayers(), loadPistas(),
+    return Promise.all([qy.then(q), loadPlayers(), loadPistas(), monitores ? null : loadMonitores(),
       sb.from('resultados').select('reserva_id,ganador,estado,pareja_a,pareja_b,sets').eq('club_id', club.id).then(q).catch(function () { return []; })]).then(function (r) {
       var list = r[0], RS = {};
-      r[3].forEach(function (x) { RS[x.reserva_id] = x; });
+      r[4].forEach(function (x) { RS[x.reserva_id] = x; });
       function resTxt(b) {
         var x = RS[b.id]; if (!x) return new Date(b.inicio) < Date.now() && b.tipo !== 'bloqueo' && b.estado === 'confirmada' ? '<span class="muted">sin resultado</span>' : '';
         var w = x.ganador === 'A' ? x.pareja_a : x.pareja_b;
@@ -900,7 +939,7 @@
         return list.filter(function (b) { return !f || (playerName(b.creada_por) + ' ' + who(b).join(' ') + ' ' + (b.notas || '')).toLowerCase().indexOf(f) >= 0; });
       }
       app.innerHTML = '<h2>Partidas</h2><div class="row"><input type="date" id="pd1" value="' + pf.desde + '"> → <input type="date" id="pd2" value="' + pf.hasta + '">' +
-        '<select id="ptp"><option value="">Todos los tipos</option><option value="privada">Privadas</option><option value="abierta">Abiertas</option><option value="bloqueo">Bloqueos</option></select>' +
+        '<select id="ptp"><option value="">Todos los tipos</option><option value="privada">Privadas</option><option value="abierta">Abiertas</option><option value="entrenamiento">Entrenamientos</option><option value="bloqueo">Bloqueos</option></select>' +
         '<select id="pes"><option value="confirmada">Confirmadas</option><option value="cancelada">Canceladas</option><option value="">Todas</option></select>' +
         '<input id="pq" placeholder="Buscar jugador" value="' + esc(pf.q) + '" style="flex:1;min-width:160px"><button class="btn" id="pexp">Exportar a Excel</button></div>' +
         '<p class="muted" id="pn"></p><div class="card" style="overflow-x:auto"><table><thead><tr><th>Fecha</th><th>Pista</th><th>Tipo</th><th>Abre</th><th>Jugadores</th><th>Precio</th><th>Estado</th><th>Resultado</th></tr></thead><tbody id="pt"></tbody></table></div>';
@@ -910,7 +949,7 @@
         document.getElementById('pn').textContent = l.length + ' partidas · ' + eur(l.filter(function (b) { return b.estado === 'confirmada'; }).reduce(function (a, b) { return a + Number(b.precio); }, 0)) + ' en pistas';
         document.getElementById('pt').innerHTML = l.map(function (b) {
           return '<tr class="click" data-r="' + b.id + '"><td>' + fdt(b.inicio) + '</td><td>' + esc(b.pistas ? b.pistas.nombre : '') + '</td><td>' + esc(b.tipo) + '</td><td>' +
-            esc(b.tipo === 'bloqueo' ? (b.notas || '') : playerName(b.creada_por)) + '</td><td>' + (b.tipo === 'bloqueo' ? '' : '<span class="pill">' + b.reserva_jugadores.length + '/' + b.plazas + '</span> ' + esc(who(b).join(', '))) +
+            esc(b.tipo === 'bloqueo' ? (b.notas || '') : b.tipo === 'entrenamiento' ? 'Monitor: ' + monitorName(b.monitor_id) : playerName(b.creada_por)) + '</td><td>' + (b.tipo === 'bloqueo' ? '' : '<span class="pill">' + b.reserva_jugadores.length + '/' + b.plazas + '</span> ' + esc(who(b).join(', '))) +
             '</td><td>' + eur(b.precio) + '</td><td>' + (b.estado === 'confirmada' ? (new Date(b.inicio) > Date.now() ? '<span class="pill lime">próxima</span>' : 'jugada') : '<span class="pill red">cancelada</span>') + '</td><td>' + resTxt(b) + '</td></tr>';
         }).join('');
       }
@@ -1026,6 +1065,184 @@
         if (t && confirm('¿Borrar estos puntos?')) rpc('borrar_puntos', { p_id: parseInt(t.dataset.pdel, 10) }).then(function () { t.closest('tr').remove(); toast('Borrado'); }).catch(fail);
       };
     }).catch(fail);
+  }
+
+  // ---------------------------------------------------------------- ENTRENAMIENTOS
+  function entrenos() {
+    var from = new Date(); from.setHours(0, 0, 0, 0);
+    return Promise.all([
+      loadMonitores(), loadPistas(), loadPlayers(),
+      sb.from('reservas').select(RES_SEL).eq('club_id', club.id).eq('tipo', 'entrenamiento').eq('estado', 'confirmada').gte('inicio', from.toISOString()).order('inicio').limit(300).then(q)
+    ]).then(function (r) {
+      var mons = r[0], pistas = r[1].filter(function (p) { return p.activa; }), list = r[3];
+      var html = '<h2>Entrenamientos</h2><div class="grid2"><div class="card"><h3 style="margin-top:0">Crear entrenamiento</h3>' +
+        (mons.some(function (m) { return m.activo; }) ? '<div class="row"><div><label>Pista</label><select id="ep">' + pistas.map(function (p) { return '<option value="' + p.id + '">' + esc(p.nombre) + '</option>'; }).join('') + '</select></div>' +
+          '<div><label>Día</label><input type="date" id="ed" value="' + today() + '"></div><div><label>Hora</label><select id="eh"></select></div></div>' +
+          '<div class="row"><div><label>Monitor</label><select id="em">' + monitorOptions() + '</select></div><div><label>Alumnos</label><input id="eal" type="number" min="1" max="8" value="4" style="width:80px"></div>' +
+          '<div><label>€ por alumno</label><input id="epr" type="number" step="0.5" min="0" value="0" style="width:100px"></div><div><label>Semanas</label><input id="esm" type="number" min="1" max="52" value="1" style="width:80px"></div></div>' +
+          '<label>Notas</label><input id="en" placeholder="Escuela, nivel, grupo…" style="width:100%"><p><button class="btn lime" id="eok">Crear</button></p>' +
+          '<p class="muted">«Semanas» repite el entrenamiento cada semana a la misma hora. Las fechas ya ocupadas se saltan y te las digo.</p>'
+          : '<p>Primero añade un monitor aquí al lado.</p>') + '</div>' +
+        '<div class="card"><h3 style="margin-top:0">Monitores</h3><table><tr><th>Nombre</th><th>Teléfono</th><th>Correo</th><th>Activo</th><th></th></tr>' + mons.map(function (m) {
+          return '<tr><td><input class="mn" value="' + esc(m.nombre) + '" style="width:140px"></td><td><input class="mt" value="' + esc(m.telefono || '') + '" style="width:110px"></td>' +
+            '<td><input class="me" value="' + esc(m.email || '') + '" style="width:150px"></td><td><input class="ma" type="checkbox"' + (m.activo ? ' checked' : '') + ' style="width:auto"></td>' +
+            '<td><button class="btn small" data-msave="' + m.id + '">Guardar</button></td></tr>';
+        }).join('') + '</table><div class="row" style="margin-top:8px"><input id="nmn" placeholder="Nombre del monitor" style="flex:1"><input id="nmt" placeholder="Teléfono" style="width:120px"><button class="btn" id="nmok">Añadir</button></div></div></div>';
+      var byMon = {};
+      list.forEach(function (b) { (byMon[b.monitor_id] = byMon[b.monitor_id] || []).push(b); });
+      html += '<div class="card" style="overflow-x:auto"><h3 style="margin-top:0">Próximos entrenamientos (' + list.length + ')</h3>' + (list.length ? '<table><tr><th>Fecha</th><th>Pista</th><th>Monitor</th><th>Alumnos</th><th>€/alumno</th><th>Notas</th></tr>' + list.map(function (b) {
+        var al = b.reserva_jugadores.map(function (j) { return j.invitado || playerName(j.user_id); });
+        return '<tr class="click" data-r="' + b.id + '"><td>' + fdt(b.inicio) + '</td><td>' + esc(b.pistas ? b.pistas.nombre : '') + '</td><td><b>' + esc(monitorName(b.monitor_id)) + '</b></td><td><span class="pill' + (al.length >= b.plazas ? ' lime' : '') + '">' +
+          al.length + '/' + b.plazas + '</span> ' + esc(al.join(', ')) + '</td><td>' + eur(b.plazas ? b.precio / b.plazas : 0) + '</td><td class="muted">' + esc(b.notas || '') + '</td></tr>';
+      }).join('') + '</table>' : '<p class="muted">No hay entrenamientos programados.</p>') + '</div>' +
+        '<div class="card"><h3 style="margin-top:0">Horas por monitor (próximas)</h3>' + mons.filter(function (m) { return byMon[m.id]; }).map(function (m) {
+          return '<p><b>' + esc(m.nombre) + '</b>: ' + byMon[m.id].length + ' entrenamientos · ' + (byMon[m.id].length * club.duracion_min / 60).toLocaleString('es-ES') + ' h</p>';
+        }).join('') + '</div>';
+      app.innerHTML = html;
+      function hours() { if ($id('eh')) $id('eh').innerHTML = slotsOf(val('ed')).map(function (s) { return '<option value="' + s.toISOString() + '">' + fhour(s) + '</option>'; }).join(''); }
+      hours(); if ($id('ed')) $id('ed').onchange = hours;
+      if ($id('eok')) $id('eok').onclick = function () {
+        rpc('crear_entrenamiento', { p_pista: val('ep'), p_inicio: val('eh'), p_monitor: val('em'), p_plazas: parseInt(val('eal'), 10) || 4, p_precio_alumno: parseFloat(val('epr')) || 0,
+          p_notas: val('en') || null, p_semanas: parseInt(val('esm'), 10) || 1 }).then(function (x) {
+          toast(x.creados + ' creado' + (x.creados === 1 ? '' : 's') + (x.ocupadas && x.ocupadas.length ? ' · ocupado: ' + x.ocupadas.join(', ') : ''), !x.creados);
+          go('entrenos');
+        }).catch(fail);
+      };
+      $id('nmok').onclick = function () {
+        if (!val('nmn').trim()) return toast('Escribe el nombre', true);
+        sb.from('monitores').insert({ club_id: club.id, nombre: val('nmn').trim(), telefono: val('nmt').trim() || null }).then(q).then(function () { toast('Monitor añadido'); go('entrenos'); }).catch(fail);
+      };
+      app.onclick = function (e) {
+        var t = e.target.closest('[data-msave]');
+        if (t) {
+          var tr = t.closest('tr');
+          sb.from('monitores').update({ nombre: tr.querySelector('.mn').value, telefono: tr.querySelector('.mt').value || null, email: tr.querySelector('.me').value || null, activo: tr.querySelector('.ma').checked })
+            .eq('id', t.dataset.msave).then(q).then(function () { toast('Guardado'); monitores = null; }).catch(fail);
+          return;
+        }
+        t = e.target.closest('[data-r]');
+        if (t) showBooking(list.find(function (x) { return x.id === t.dataset.r; }), r[1]);
+      };
+    });
+  }
+
+  // ---------------------------------------------------------------- DOMÓTICA
+  var domoTimer = null;
+  function domotica() {
+    var base = location.href.replace(/admin\/.*$/, '');
+    return rpc('domotica_tick').catch(function () {}).then(function () {
+      var now = new Date(), end = new Date(now.getTime() + 24 * 3600e3);
+      return Promise.all([
+        loadPistas(),
+        sb.from('domotica_estado').select('*').eq('club_id', club.id).then(q),
+        sb.from('reservas').select('id,pista_id,inicio,fin,tipo,notas,creada_por,reserva_jugadores(user_id,invitado)').eq('club_id', club.id).eq('estado', 'confirmada')
+          .gt('fin', new Date(now.getTime() - 3600e3).toISOString()).lt('inicio', end.toISOString()).order('inicio').then(q),
+        sb.from('domotica_dispositivos').select('*').eq('club_id', club.id).then(q),
+        sb.from('domotica_log').select('*').eq('club_id', club.id).order('creado', { ascending: false }).limit(60).then(q),
+        sb.from('clubs').select('domotica_auto,luces_antes_min,luces_despues_min,puerta_antes_min,mensaje_bienvenida,mensaje_libre').eq('id', club.id).single().then(q),
+        loadPlayers()
+      ]);
+    }).then(function (r) {
+      var pistas = r[0].filter(function (p) { return p.activa; }), est = {}, res = r[2], devs = r[3], log = r[4], cfg = r[5];
+      r[1].forEach(function (e) { est[e.pista_id] = e; });
+      var ids = res.map(function (x) { return x.id; });
+      return (ids.length ? sb.from('reserva_codigos').select('*').in('reserva_id', ids).then(q) : Promise.resolve([])).then(function (codes) {
+        var COD = {}; codes.forEach(function (c) { COD[c.reserva_id] = c.codigo; });
+        var PN = {}; r[0].forEach(function (p) { PN[p.id] = p.nombre; });
+        function who(b) { return b.tipo === 'bloqueo' ? (b.notas || 'Bloqueo del club') : b.reserva_jugadores.map(function (j) { return j.invitado || playerName(j.user_id); }).join(', '); }
+        function onoff(on, a, b, txtOn, txtOff, icon) {
+          return '<div class="domo ' + (on ? 'on' : '') + '"><div class="di">' + icon + '</div><div><b>' + (on ? txtOn : txtOff) + '</b></div>' +
+            '<button class="btn small' + (on ? '' : ' lime') + '" data-act="' + (on ? b : a) + '">' + (on ? 'Apagar' : 'Encender') + '</button></div>';
+        }
+        var html = '<h2>Domótica de las pistas</h2>' +
+          '<div class="card"><div class="row"><b>Automático por horario:</b> ' + (cfg.domotica_auto ? '<span class="pill lime">ACTIVADO</span>' : '<span class="pill red">DESACTIVADO</span>') +
+          '<span class="muted">Luces y cámaras se encienden ' + cfg.luces_antes_min + ' min antes de cada partida y se apagan ' + cfg.luces_despues_min + ' min después; la puerta admite el código de la partida desde ' +
+          cfg.puerta_antes_min + ' min antes; el monitor da la bienvenida con los nombres.</span></div>' +
+          '<p class="muted" style="margin-bottom:0">Ahora mismo en <b>modo simulado</b> si una pista no tiene aparatos conectados (abajo, «Aparatos»). Esta página se actualiza sola cada 30 segundos.</p></div>' +
+          '<div class="grid2">' + pistas.map(function (p) {
+            var e = est[p.id] || { modo: 'auto' }, now = Date.now();
+            var cur = res.find(function (b) { return b.pista_id === p.id && new Date(b.inicio).getTime() - cfg.luces_antes_min * 6e4 <= now && new Date(b.fin).getTime() + cfg.luces_despues_min * 6e4 > now; });
+            var next = res.find(function (b) { return b.pista_id === p.id && new Date(b.inicio).getTime() > now && b !== cur; });
+            var nd = devs.filter(function (d) { return d.pista_id === p.id && d.activo; }).length;
+            return '<div class="card" data-p="' + p.id + '"><div class="row"><h3 style="margin:0">' + esc(p.nombre) + '</h3>' +
+              '<button class="btn small ' + (e.modo === 'auto' ? 'lime' : '') + '" data-act="modo_auto">Auto</button><button class="btn small ' + (e.modo === 'manual' ? 'lime' : '') + '" data-act="modo_manual">Manual</button>' +
+              '<span class="muted" style="margin-left:auto">' + (nd ? nd + ' aparato' + (nd > 1 ? 's' : '') : 'simulado') + '</span></div>' +
+              (cur ? '<p><span class="pill lime">EN JUEGO</span> ' + fhour(cur.inicio) + '–' + fhour(cur.fin) + ' · ' + esc(who(cur)) + '</p>' : '<p class="muted">Libre ahora' + (next ? ' · siguiente ' + fdt(next.inicio) + ' · ' + esc(who(next)) : '') + '</p>') +
+              '<div class="domogrid">' +
+              onoff(e.luces, 'luces_on', 'luces_off', 'Luces encendidas', 'Luces apagadas', '💡') +
+              onoff(e.camaras, 'camaras_on', 'camaras_off', 'Cámaras grabando', 'Cámaras paradas', '🎥') +
+              '<div class="domo ' + (e.puerta_abierta ? 'on' : '') + '"><div class="di">🚪</div><div><b>' + (e.puerta_abierta ? 'Puerta abierta' : 'Puerta cerrada') + '</b>' +
+              ((cur || next) && COD[(cur || next).id] ? '<div class="muted">Código ' + (cur ? 'actual' : 'siguiente') + ': <b style="color:#fff;letter-spacing:2px">' + COD[(cur || next).id] + '</b></div>' : '') + '</div>' +
+              '<button class="btn small ' + (e.puerta_abierta ? '' : 'lime') + '" data-act="' + (e.puerta_abierta ? 'puerta_cerrar' : 'puerta_abrir') + '">' + (e.puerta_abierta ? 'Cerrar' : 'Abrir') + '</button></div>' +
+              '<div class="domo on2"><div class="di">🖥️</div><div style="flex:1"><b>Monitor</b><div class="muted">' + esc(e.mensaje || cfg.mensaje_libre) + '</div></div></div></div>' +
+              '<div class="row" style="margin-top:8px"><input class="msg" placeholder="Mensaje para el monitor" style="flex:1"><button class="btn small" data-act="mensaje">Enviar</button></div>' +
+              '<p class="row" style="margin-bottom:0"><a class="btn small" target="_blank" href="' + base + 'monitor/?pista=' + p.id + '">Abrir monitor</a>' +
+              '<a class="btn small" target="_blank" href="' + base + 'puerta/?pista=' + p.id + '">Teclado de la puerta</a></p></div>';
+          }).join('') + '</div>';
+        if (isAdmin()) {
+          var tipos = { luz: 'Luces', camara: 'Cámaras', puerta: 'Puerta', monitor: 'Monitor' };
+          html += '<div class="grid2"><div class="card"><h3 style="margin-top:0">Automático</h3>' +
+            '<label class="row"><input type="checkbox" id="dauto"' + (cfg.domotica_auto ? ' checked' : '') + ' style="width:auto"> Seguir el horario de reservas</label>' +
+            '<div class="row"><div><label>Encender antes (min)</label><input id="dla" type="number" value="' + cfg.luces_antes_min + '" style="width:90px"></div>' +
+            '<div><label>Apagar después (min)</label><input id="dld" type="number" value="' + cfg.luces_despues_min + '" style="width:90px"></div>' +
+            '<div><label>Código válido antes (min)</label><input id="dpa" type="number" value="' + cfg.puerta_antes_min + '" style="width:90px"></div></div>' +
+            '<label>Bienvenida en el monitor ({club} y {jugadores} se sustituyen)</label><input id="dmb" value="' + esc(cfg.mensaje_bienvenida) + '" style="width:100%">' +
+            '<label>Mensaje con la pista libre</label><input id="dml" value="' + esc(cfg.mensaje_libre) + '" style="width:100%">' +
+            '<p><button class="btn lime" id="dsave">Guardar</button></p></div>' +
+            '<div class="card"><h3 style="margin-top:0">Aparatos</h3><p class="muted">Cada aparato se conecta con un enlace de su sistema (Home Assistant, Shelly Cloud, Tuya, el de la cerradura…). ' +
+            'Al encender o abrir se llama al primer enlace y al apagar o cerrar al segundo. En el del monitor, {texto} se sustituye por el mensaje.</p><table><tr><th>Pista</th><th>Tipo</th><th>Nombre</th><th>Enlace encender/abrir</th><th>Enlace apagar/cerrar</th><th></th></tr>' +
+            devs.map(function (d) {
+              return '<tr><td>' + esc(PN[d.pista_id] || '') + '</td><td>' + tipos[d.tipo] + '</td><td><input class="dn" value="' + esc(d.nombre) + '" style="width:110px"></td>' +
+                '<td><input class="don" value="' + esc(d.url_on || '') + '" placeholder="https://…" style="width:200px"></td><td><input class="doff" value="' + esc(d.url_off || '') + '" placeholder="https://…" style="width:200px"></td>' +
+                '<td><select class="dm"><option' + (d.metodo === 'POST' ? ' selected' : '') + '>POST</option><option' + (d.metodo === 'GET' ? ' selected' : '') + '>GET</option></select> ' +
+                '<label style="display:inline"><input class="da" type="checkbox"' + (d.activo ? ' checked' : '') + ' style="width:auto"> activo</label> ' +
+                '<button class="btn small" data-dsave="' + d.id + '">Guardar</button> <button class="btn small red" data-ddel="' + d.id + '">✕</button></td></tr>';
+            }).join('') + '</table>' +
+            '<div class="row" style="margin-top:8px"><select id="nwp">' + pistas.map(function (p) { return '<option value="' + p.id + '">' + esc(p.nombre) + '</option>'; }).join('') + '</select>' +
+            '<select id="nwt"><option value="luz">Luces</option><option value="camara">Cámaras</option><option value="puerta">Puerta</option><option value="monitor">Monitor</option></select>' +
+            '<button class="btn" id="nwok">Añadir aparato</button></div></div></div>';
+        }
+        html += '<div class="card"><h3 style="margin-top:0">Registro</h3><table>' + log.map(function (l) {
+          return '<tr><td class="muted">' + fdt(l.creado) + '</td><td>' + esc(PN[l.pista_id] || '') + '</td><td><b>' + esc(l.accion) + '</b></td><td class="muted">' + esc(l.detalle || '') +
+            '</td><td><span class="pill">' + esc(l.origen === 'auto' ? 'horario' : l.origen === 'puerta' ? 'teclado' : l.origen) + '</span>' + (l.por ? ' ' + esc(playerName(l.por)) : '') + '</td></tr>';
+        }).join('') + '</table>' + (log.length ? '' : '<p class="muted">Sin actividad todavía.</p>') + '</div>';
+        app.innerHTML = html;
+        app.onclick = function (ev) {
+          var t = ev.target.closest('[data-act]');
+          if (t) {
+            var card = t.closest('[data-p]'), msg = card.querySelector('.msg');
+            rpc('domotica_accion', { p_pista: card.dataset.p, p_accion: t.dataset.act, p_valor: t.dataset.act === 'mensaje' ? msg.value : null })
+              .then(function () { go('domotica'); }).catch(fail);
+            return;
+          }
+          if ((t = ev.target.closest('[data-dsave]'))) {
+            var tr = t.closest('tr');
+            sb.from('domotica_dispositivos').update({ nombre: tr.querySelector('.dn').value, url_on: tr.querySelector('.don').value.trim() || null, url_off: tr.querySelector('.doff').value.trim() || null,
+              metodo: tr.querySelector('.dm').value, activo: tr.querySelector('.da').checked }).eq('id', t.dataset.dsave).then(q).then(function () { toast('Aparato guardado'); }).catch(fail);
+            return;
+          }
+          if ((t = ev.target.closest('[data-ddel]'))) { if (confirm('¿Quitar este aparato?')) sb.from('domotica_dispositivos').delete().eq('id', t.dataset.ddel).then(q).then(function () { go('domotica'); }).catch(fail); }
+        };
+        if (isAdmin()) {
+          $id('dsave').onclick = function () {
+            sb.from('clubs').update({ domotica_auto: $id('dauto').checked, luces_antes_min: parseInt(val('dla'), 10) || 0, luces_despues_min: parseInt(val('dld'), 10) || 0,
+              puerta_antes_min: parseInt(val('dpa'), 10) || 0, mensaje_bienvenida: val('dmb'), mensaje_libre: val('dml') }).eq('id', club.id).then(q)
+              .then(function () { toast('Guardado'); go('domotica'); }).catch(fail);
+          };
+          $id('nwok').onclick = function () {
+            sb.from('domotica_dispositivos').insert({ club_id: club.id, pista_id: val('nwp'), tipo: val('nwt'), nombre: '' }).then(q).then(function () { go('domotica'); }).catch(fail);
+          };
+        }
+        clearTimeout(domoTimer);
+        (function wait() {
+          domoTimer = setTimeout(function () {
+            if (tab !== 'domotica') return;
+            var busy = document.getElementById('modal').classList.contains('on') || (document.activeElement && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName));
+            if (busy) wait(); else go('domotica');
+          }, 30000);
+        })();
+      });
+    });
   }
 
   // ---------------------------------------------------------------- MULTIMEDIA

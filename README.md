@@ -42,6 +42,14 @@ Los pagos funcionan con **saldo**: el jugador paga en recepción y el club se lo
 
 **https://tonisanchezdela.github.io/padel-grabber/app/** — la misma app (PARTIDAS, ENTRENAMIENTOS, MULTIMEDIA y YO) en el navegador, sin instalar nada y siempre en su última versión. Se puede añadir a la pantalla de inicio del móvil. Lo que usa la cámara (grabar, directo, análisis de golpes) sigue en la app Android.
 
+## Domótica y entrenamientos (MASTER)
+
+- **Domótica** (pestaña del MASTER): luces, cámaras, puerta y monitor de cada pista, a mano o en automático según el horario de reservas (encender antes, apagar después, bienvenida con los nombres). Cada partida tiene un código de puerta de 4 cifras que ven sus jugadores en Mis partidas.
+  - Monitor para la tele de la pista: `https://tonisanchezdela.github.io/padel-grabber/monitor/`
+  - Teclado de la puerta (tablet): `https://tonisanchezdela.github.io/padel-grabber/puerta/`
+  - Los aparatos reales se conectan en «Aparatos» con el enlace (webhook HTTPS) de su sistema: Home Assistant, Shelly Cloud, Tuya, cerradura… Sin enlace, funciona en modo simulado.
+- **Entrenamientos**: el club da de alta a sus monitores y reserva horarios como entrenamiento (uno o repetido cada semana), con plazas y precio por alumno; luego apunta a los alumnos.
+
 ## Actualizaciones automáticas
 
 - **App**: siempre en el mismo enlace, `https://github.com/tonisanchezdela/padel-grabber/releases/latest/download/PadelGrabber.apk`. La app avisa sola al abrirse cuando hay versión nueva (y en YO › *Buscar actualización*).

@@ -458,6 +458,7 @@ begin
   if not found or r.estado <> 'confirmada' then raise exception 'Esa reserva ya no existe'; end if;
   if r.inicio < now() then raise exception 'La partida ya ha empezado'; end if;
   if r.tipo = 'bloqueo' then raise exception 'Esa pista está bloqueada por el club'; end if;
+  if r.tipo = 'entrenamiento' then raise exception 'A los entrenamientos te apunta el club. Pídeselo en recepción o por mensaje'; end if;
   select count(*) into ocupadas from public.reserva_jugadores where reserva_id = r.id;
   if ocupadas + n > r.plazas then
     raise exception 'Solo quedan % plazas libres', r.plazas - ocupadas;
@@ -919,7 +920,7 @@ begin
     update public.reservas set notas = coalesce(p_notas, notas) where id = r.id;
     return;
   end if;
-  if p_tipo is not null and p_tipo not in ('privada', 'abierta', 'bloqueo') then raise exception 'Tipo no válido'; end if;
+  if p_tipo is not null and p_tipo not in ('privada', 'abierta', 'bloqueo', 'entrenamiento') then raise exception 'Tipo no válido'; end if;
   update public.reservas set
     tipo = coalesce(p_tipo, tipo),
     nivel_min = case when coalesce(p_tipo, tipo) = 'abierta' then coalesce(p_nivel_min, nivel_min) else null end,
@@ -1180,7 +1181,7 @@ begin
   select array_agg(distinct user_id) into titulares from public.reserva_jugadores where reserva_id = p_reserva and invitado is null;
   titulares := coalesce(titulares, '{}');
   if not staff and not (yo = any(titulares)) then raise exception 'Solo los jugadores de la partida pueden poner el resultado'; end if;
-  if r.estado <> 'confirmada' or r.tipo = 'bloqueo' then raise exception 'Esa reserva no admite resultado'; end if;
+  if r.estado <> 'confirmada' or r.tipo in ('bloqueo', 'entrenamiento') then raise exception 'Esa reserva no admite resultado'; end if;
   if r.inicio > now() then raise exception 'La partida todavía no ha empezado'; end if;
   if p_ganador not in ('A', 'B') then raise exception 'Indica qué pareja ganó'; end if;
   p_pareja_a := array(select distinct x from unnest(coalesce(p_pareja_a, '{}')) x where x is not null);
@@ -1363,6 +1364,358 @@ grant execute on function public.autoconfirmar_resultados() to authenticated;
 revoke execute on function public._avisar(uuid, uuid, uuid, text, text) from public, anon, authenticated;
 revoke execute on function public._aplicar_resultado(uuid) from public, anon, authenticated;
 revoke execute on function public._revertir_resultado(uuid) from public, anon, authenticated;
+
+
+-- =====================================================================
+-- DOMÓTICA DE PISTAS (MASTER)
+-- Luces, cámaras, puerta con código y monitor de bienvenida en cada pista.
+-- En automático sigue el horario de reservas: enciende antes de empezar,
+-- activa el código de la puerta y apaga y cierra al terminar.
+-- Los aparatos reales se conectan con enlaces (webhooks HTTPS); sin ellos,
+-- todo funciona en modo simulado.
+-- =====================================================================
+
+alter table public.clubs add column if not exists domotica_auto   boolean not null default true;
+alter table public.clubs add column if not exists luces_antes_min int not null default 5;
+alter table public.clubs add column if not exists luces_despues_min int not null default 5;
+alter table public.clubs add column if not exists puerta_antes_min int not null default 10;
+alter table public.clubs add column if not exists mensaje_bienvenida text not null default 'Bienvenidos a {club}, {jugadores}. ¡Buen partido!';
+alter table public.clubs add column if not exists mensaje_libre text not null default 'Pista libre · Reserva en la app Padel Grabber';
+grant update (domotica_auto, luces_antes_min, luces_despues_min, puerta_antes_min, mensaje_bienvenida, mensaje_libre) on public.clubs to authenticated;
+
+create table if not exists public.domotica_dispositivos (
+  id        uuid primary key default gen_random_uuid(),
+  club_id   uuid not null references public.clubs(id) on delete cascade,
+  pista_id  uuid not null references public.pistas(id) on delete cascade,
+  tipo      text not null check (tipo in ('luz', 'camara', 'puerta', 'monitor')),
+  nombre    text not null default '',
+  url_on    text,           -- enlace que enciende / abre
+  url_off   text,           -- enlace que apaga / cierra
+  metodo    text not null default 'POST' check (metodo in ('GET', 'POST')),
+  activo    boolean not null default true
+);
+
+create table if not exists public.domotica_estado (
+  pista_id        uuid primary key references public.pistas(id) on delete cascade,
+  club_id         uuid not null references public.clubs(id) on delete cascade,
+  modo            text not null default 'auto' check (modo in ('auto', 'manual')),
+  luces           boolean not null default false,
+  camaras         boolean not null default false,
+  puerta_abierta  boolean not null default false,
+  puerta_hasta    timestamptz,
+  mensaje         text,
+  reserva_id      uuid references public.reservas(id) on delete set null,
+  actualizado     timestamptz not null default now()
+);
+
+create table if not exists public.domotica_log (
+  id        bigint generated always as identity primary key,
+  club_id   uuid not null references public.clubs(id) on delete cascade,
+  pista_id  uuid references public.pistas(id) on delete cascade,
+  accion    text not null,
+  detalle   text,
+  origen    text not null default 'manual',
+  por       uuid,
+  creado    timestamptz not null default now()
+);
+create index if not exists domotica_log_idx on public.domotica_log (club_id, creado desc);
+
+-- Código de puerta de cada reserva (solo lo ven sus jugadores y el club)
+create table if not exists public.reserva_codigos (
+  reserva_id uuid primary key references public.reservas(id) on delete cascade,
+  codigo     text not null
+);
+
+alter table public.domotica_dispositivos enable row level security;
+alter table public.domotica_estado enable row level security;
+alter table public.domotica_log enable row level security;
+alter table public.reserva_codigos enable row level security;
+drop policy if exists "club" on public.domotica_dispositivos;
+drop policy if exists "club" on public.domotica_estado;
+drop policy if exists "club" on public.domotica_log;
+drop policy if exists "ver" on public.reserva_codigos;
+create policy "club" on public.domotica_dispositivos for all to authenticated using (public.es_staff(club_id)) with check (public.es_admin(club_id));
+create policy "club" on public.domotica_estado for select to authenticated using (public.es_staff(club_id));
+create policy "club" on public.domotica_log for select to authenticated using (public.es_staff(club_id));
+create policy "ver" on public.reserva_codigos for select to authenticated using (
+  exists (select 1 from public.reservas r where r.id = reserva_id and public.es_staff(r.club_id))
+  or exists (select 1 from public.reserva_jugadores j where j.reserva_id = reserva_codigos.reserva_id and j.user_id = auth.uid()));
+grant select, insert, update, delete on public.domotica_dispositivos to authenticated;
+grant select on public.domotica_estado, public.domotica_log, public.reserva_codigos to authenticated;
+
+-- Código de 4 cifras para cada reserva nueva
+create or replace function public._codigo_reserva() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  insert into public.reserva_codigos (reserva_id, codigo) values (new.id, lpad((floor(random() * 10000))::int::text, 4, '0'))
+  on conflict (reserva_id) do nothing;
+  return new;
+end $$;
+drop trigger if exists reservas_codigo on public.reservas;
+create trigger reservas_codigo after insert on public.reservas for each row execute function public._codigo_reserva();
+insert into public.reserva_codigos (reserva_id, codigo)
+select id, lpad((floor(random() * 10000))::int::text, 4, '0') from public.reservas where fin > now()
+on conflict (reserva_id) do nothing;
+
+-- Envía la orden a los aparatos de ese tipo (si hay enlace y pg_net); si no, queda simulado
+create or replace function public._domotica_enviar(p_pista uuid, p_tipo text, p_on boolean, p_texto text default null)
+returns int language plpgsql security definer set search_path = public as $$
+declare d record; n int := 0; u text;
+begin
+  for d in select * from public.domotica_dispositivos where pista_id = p_pista and tipo = p_tipo and activo loop
+    u := case when p_on then d.url_on else d.url_off end;
+    if u is null or u = '' then continue; end if;
+    u := replace(u, '{texto}', coalesce(p_texto, ''));
+    begin
+      if d.metodo = 'GET' then
+        execute 'select net.http_get($1)' using u;
+      else
+        execute 'select net.http_post($1, $2::jsonb)' using u, jsonb_build_object('pista', p_pista, 'tipo', p_tipo, 'on', p_on, 'texto', p_texto)::text;
+      end if;
+      n := n + 1;
+    exception when others then
+      insert into public.domotica_log (club_id, pista_id, accion, detalle, origen)
+      values (d.club_id, p_pista, 'error', 'No se pudo avisar a ' || coalesce(nullif(d.nombre, ''), p_tipo) || ': ' || sqlerrm, 'sistema');
+    end;
+  end loop;
+  return n;
+end $$;
+
+-- Aplica un cambio de estado: guarda, apunta en el registro y avisa a los aparatos
+create or replace function public._domotica_set(p_pista uuid, p_campo text, p_valor text, p_origen text, p_por uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare e public.domotica_estado; c uuid; n int := 0; etiqueta text;
+begin
+  select club_id into c from public.pistas where id = p_pista;
+  insert into public.domotica_estado (pista_id, club_id) values (p_pista, c) on conflict (pista_id) do nothing;
+  select * into e from public.domotica_estado where pista_id = p_pista;
+  if p_campo = 'luces' then
+    if e.luces = (p_valor = 'on') then return; end if;
+    update public.domotica_estado set luces = (p_valor = 'on'), actualizado = now() where pista_id = p_pista;
+    n := public._domotica_enviar(p_pista, 'luz', p_valor = 'on');
+    etiqueta := case when p_valor = 'on' then 'Luces encendidas' else 'Luces apagadas' end;
+  elsif p_campo = 'camaras' then
+    if e.camaras = (p_valor = 'on') then return; end if;
+    update public.domotica_estado set camaras = (p_valor = 'on'), actualizado = now() where pista_id = p_pista;
+    n := public._domotica_enviar(p_pista, 'camara', p_valor = 'on');
+    etiqueta := case when p_valor = 'on' then 'Cámaras activadas' else 'Cámaras desactivadas' end;
+  elsif p_campo = 'puerta' then
+    if p_valor = 'abrir' then
+      update public.domotica_estado set puerta_abierta = true, puerta_hasta = now() + interval '1 minute', actualizado = now() where pista_id = p_pista;
+      n := public._domotica_enviar(p_pista, 'puerta', true);
+      etiqueta := 'Puerta abierta';
+    else
+      if not e.puerta_abierta then return; end if;
+      update public.domotica_estado set puerta_abierta = false, puerta_hasta = null, actualizado = now() where pista_id = p_pista;
+      n := public._domotica_enviar(p_pista, 'puerta', false);
+      etiqueta := 'Puerta cerrada';
+    end if;
+  elsif p_campo = 'mensaje' then
+    if e.mensaje is not distinct from p_valor then return; end if;
+    update public.domotica_estado set mensaje = p_valor, actualizado = now() where pista_id = p_pista;
+    n := public._domotica_enviar(p_pista, 'monitor', true, p_valor);
+    etiqueta := 'Mensaje en el monitor';
+  else
+    raise exception 'Acción desconocida';
+  end if;
+  insert into public.domotica_log (club_id, pista_id, accion, detalle, origen, por)
+  values (c, p_pista, etiqueta,
+          nullif(concat_ws(' · ', case when p_campo = 'mensaje' then p_valor end,
+                           case when n = 0 then 'simulado (sin aparato conectado)' else n || ' aparato(s) avisado(s)' end), ''),
+          p_origen, p_por);
+end $$;
+
+-- Orden manual desde el MASTER
+create or replace function public.domotica_accion(p_pista uuid, p_accion text, p_valor text default null)
+returns void language plpgsql security definer set search_path = public as $$
+declare c uuid;
+begin
+  select club_id into c from public.pistas where id = p_pista;
+  if not public.es_staff(c) then raise exception 'Solo el club puede manejar la domótica'; end if;
+  insert into public.domotica_estado (pista_id, club_id) values (p_pista, c) on conflict (pista_id) do nothing;
+  case p_accion
+    when 'luces_on' then perform public._domotica_set(p_pista, 'luces', 'on', 'manual', auth.uid());
+    when 'luces_off' then perform public._domotica_set(p_pista, 'luces', 'off', 'manual', auth.uid());
+    when 'camaras_on' then perform public._domotica_set(p_pista, 'camaras', 'on', 'manual', auth.uid());
+    when 'camaras_off' then perform public._domotica_set(p_pista, 'camaras', 'off', 'manual', auth.uid());
+    when 'puerta_abrir' then perform public._domotica_set(p_pista, 'puerta', 'abrir', 'manual', auth.uid());
+    when 'puerta_cerrar' then perform public._domotica_set(p_pista, 'puerta', 'cerrar', 'manual', auth.uid());
+    when 'mensaje' then perform public._domotica_set(p_pista, 'mensaje', nullif(trim(p_valor), ''), 'manual', auth.uid());
+    when 'modo_auto' then
+      update public.domotica_estado set modo = 'auto' where pista_id = p_pista;
+      insert into public.domotica_log (club_id, pista_id, accion, origen, por) values (c, p_pista, 'Modo automático', 'manual', auth.uid());
+      perform public.domotica_tick();
+    when 'modo_manual' then
+      update public.domotica_estado set modo = 'manual' where pista_id = p_pista;
+      insert into public.domotica_log (club_id, pista_id, accion, origen, por) values (c, p_pista, 'Modo manual', 'manual', auth.uid());
+    else raise exception 'Acción desconocida';
+  end case;
+end $$;
+
+-- Automático por horario: lo que debe estar encendido según las reservas
+create or replace function public.domotica_tick()
+returns int language plpgsql security definer set search_path = public as $$
+declare p record; cl public.clubs; r public.reservas; n int := 0; jug text; msg text; e public.domotica_estado; hay boolean;
+begin
+  for p in select pi.id, pi.club_id from public.pistas pi join public.clubs c on c.id = pi.club_id where pi.activa and c.domotica_auto loop
+    insert into public.domotica_estado (pista_id, club_id) values (p.id, p.club_id) on conflict (pista_id) do nothing;
+    select * into e from public.domotica_estado where pista_id = p.id;
+    -- la puerta se vuelve a cerrar sola al minuto de abrirla
+    if e.puerta_abierta and e.puerta_hasta is not null and e.puerta_hasta < now() then
+      perform public._domotica_set(p.id, 'puerta', 'cerrar', 'auto', null);
+    end if;
+    if e.modo <> 'auto' then continue; end if;
+    select * into cl from public.clubs where id = p.club_id;
+    select * into r from public.reservas
+    where pista_id = p.id and estado = 'confirmada'
+      and inicio - make_interval(mins => cl.luces_antes_min) <= now() and fin + make_interval(mins => cl.luces_despues_min) > now()
+    order by inicio limit 1;
+    hay := found;
+    if hay then
+      select string_agg(coalesce(j.invitado, pr.nombre), ', ' order by j.id) into jug
+      from public.reserva_jugadores j join public.profiles pr on pr.id = j.user_id where j.reserva_id = r.id;
+      msg := case when r.tipo = 'bloqueo' then coalesce(nullif(r.notas, ''), cl.nombre)
+                  when r.tipo = 'entrenamiento' then 'Entrenamiento con ' || coalesce((select m.nombre from public.monitores m where m.id = r.monitor_id), 'tu monitor') ||
+                       coalesce(': ' || jug, '') || '. ¡A darlo todo!'
+                  else replace(replace(cl.mensaje_bienvenida, '{club}', cl.nombre), '{jugadores}', coalesce(jug, '')) end;
+      perform public._domotica_set(p.id, 'luces', 'on', 'auto', null);
+      perform public._domotica_set(p.id, 'camaras', case when r.fin > now() then 'on' else 'off' end, 'auto', null);
+      perform public._domotica_set(p.id, 'mensaje', msg, 'auto', null);
+    else
+      perform public._domotica_set(p.id, 'luces', 'off', 'auto', null);
+      perform public._domotica_set(p.id, 'camaras', 'off', 'auto', null);
+      perform public._domotica_set(p.id, 'mensaje', cl.mensaje_libre, 'auto', null);
+      if e.puerta_abierta then perform public._domotica_set(p.id, 'puerta', 'cerrar', 'auto', null); end if;
+    end if;
+    update public.domotica_estado set reserva_id = case when hay then r.id end where pista_id = p.id;
+    n := n + 1;
+  end loop;
+  return n;
+end $$;
+
+-- Teclado de la puerta: abre si el código es el de la partida de ahora
+create or replace function public.abrir_puerta(p_pista uuid, p_codigo text)
+returns boolean language plpgsql security definer set search_path = public as $$
+declare cl public.clubs; ok boolean;
+begin
+  select c.* into cl from public.clubs c join public.pistas p on p.club_id = c.id where p.id = p_pista;
+  if (select count(*) from public.domotica_log where pista_id = p_pista and accion = 'Código incorrecto' and creado > now() - interval '5 minutes') >= 5 then
+    raise exception 'Demasiados intentos. Espera unos minutos o avisa al club';
+  end if;
+  select exists (
+    select 1 from public.reservas r join public.reserva_codigos k on k.reserva_id = r.id
+    where r.pista_id = p_pista and r.estado = 'confirmada' and k.codigo = trim(p_codigo)
+      and r.inicio - make_interval(mins => cl.puerta_antes_min) <= now() and r.fin > now()) into ok;
+  insert into public.domotica_log (club_id, pista_id, accion, detalle, origen)
+  values (cl.id, p_pista, case when ok then 'Puerta abierta con código' else 'Código incorrecto' end, null, 'puerta');
+  if ok then perform public._domotica_set(p_pista, 'puerta', 'abrir', 'puerta', null); end if;
+  return ok;
+end $$;
+
+-- Lo que enseña el monitor de una pista (sin datos privados)
+create or replace function public.monitor_pista(p_pista uuid)
+returns json language plpgsql security definer set search_path = public as $$
+declare o json;
+begin
+  perform public.domotica_tick();
+  select json_build_object(
+    'pista', p.nombre, 'club', c.nombre, 'mensaje', coalesce(e.mensaje, c.mensaje_libre), 'luces', coalesce(e.luces, false),
+    'inicio', r.inicio, 'fin', r.fin, 'tipo', r.tipo,
+    'jugadores', (select json_agg(coalesce(j.invitado, split_part(pr.nombre, ' ', 1)) order by j.id)
+                  from public.reserva_jugadores j join public.profiles pr on pr.id = j.user_id where j.reserva_id = r.id),
+    'siguiente', (select min(x.inicio) from public.reservas x where x.pista_id = p.id and x.estado = 'confirmada' and x.inicio > now()))
+  into o
+  from public.pistas p join public.clubs c on c.id = p.club_id
+  left join public.domotica_estado e on e.pista_id = p.id
+  left join public.reservas r on r.id = e.reserva_id
+  where p.id = p_pista;
+  return o;
+end $$;
+
+create or replace function public.monitor_pistas()
+returns table (id uuid, nombre text, club text) language sql stable security definer set search_path = public as $$
+  select p.id, p.nombre, c.nombre from public.pistas p join public.clubs c on c.id = p.club_id where p.activa order by c.nombre, p.orden, p.nombre
+$$;
+
+grant execute on function public.domotica_accion(uuid, text, text) to authenticated;
+grant execute on function public.domotica_tick() to anon, authenticated;
+grant execute on function public.abrir_puerta(uuid, text) to anon, authenticated;
+grant execute on function public.monitor_pista(uuid) to anon, authenticated;
+grant execute on function public.monitor_pistas() to anon, authenticated;
+revoke execute on function public._domotica_set(uuid, text, text, text, uuid) from public, anon, authenticated;
+revoke execute on function public._domotica_enviar(uuid, text, boolean, text) from public, anon, authenticated;
+
+-- Con pg_net los aparatos reciben las órdenes; con pg_cron se revisa el horario cada minuto
+do $$ begin create extension if not exists pg_net; exception when others then null; end $$;
+do $$ begin
+  create extension if not exists pg_cron;
+  perform cron.schedule('padelgrabber-domotica', '* * * * *', 'select public.domotica_tick()');
+exception when others then null; end $$;
+
+
+-- =====================================================================
+-- ENTRENAMIENTOS CON MONITOR (desde el MASTER)
+-- El club reserva horarios de pista como entrenamiento con un monitor,
+-- de una vez o repetidos cada semana, y apunta a los alumnos.
+-- =====================================================================
+
+create table if not exists public.monitores (
+  id        uuid primary key default gen_random_uuid(),
+  club_id   uuid not null references public.clubs(id) on delete cascade,
+  nombre    text not null,
+  telefono  text,
+  email     text,
+  user_id   uuid references public.profiles(id) on delete set null,
+  color     text not null default '#2ecc71',
+  activo    boolean not null default true,
+  notas     text,
+  creado    timestamptz not null default now()
+);
+alter table public.monitores enable row level security;
+drop policy if exists "ver" on public.monitores;
+drop policy if exists "club" on public.monitores;
+create policy "ver" on public.monitores for select to authenticated using (club_id = public.mi_club());
+create policy "club" on public.monitores for all to authenticated using (public.es_staff(club_id)) with check (public.es_staff(club_id));
+grant select, insert, update, delete on public.monitores to authenticated;
+
+alter table public.reservas add column if not exists monitor_id uuid references public.monitores(id) on delete set null;
+do $$
+declare k text;
+begin
+  for k in select conname from pg_constraint where conrelid = 'public.reservas'::regclass and contype = 'c' and pg_get_constraintdef(oid) like '%tipo%' loop
+    execute format('alter table public.reservas drop constraint %I', k);
+  end loop;
+  alter table public.reservas add constraint reservas_tipo_check check (tipo in ('privada', 'abierta', 'bloqueo', 'entrenamiento'));
+end $$;
+
+-- Crea un entrenamiento (o uno por semana durante p_semanas semanas). Devuelve cuántos se crearon y qué fechas estaban ocupadas.
+create or replace function public.crear_entrenamiento(p_pista uuid, p_inicio timestamptz, p_monitor uuid,
+                                                      p_plazas int default 4, p_precio_alumno numeric default 0,
+                                                      p_notas text default null, p_semanas int default 1)
+returns json language plpgsql security definer set search_path = public as $$
+declare
+  c uuid; cl public.clubs; i int; ini timestamptz; ok int := 0; ocupadas text[] := '{}';
+  n int := greatest(1, least(8, coalesce(p_plazas, 4)));
+begin
+  select club_id into c from public.pistas where id = p_pista and activa;
+  if c is null then raise exception 'Esa pista no está disponible'; end if;
+  if not public.es_staff(c) then raise exception 'Solo el club puede crear entrenamientos'; end if;
+  if not exists (select 1 from public.monitores where id = p_monitor and club_id = c and activo) then raise exception 'Elige un monitor del club'; end if;
+  select * into cl from public.clubs where id = c;
+  for i in 0 .. greatest(0, least(52, coalesce(p_semanas, 1)) - 1) loop
+    ini := p_inicio + make_interval(weeks => i);
+    begin
+      insert into public.reservas (club_id, pista_id, inicio, fin, creada_por, tipo, precio, plazas, notas, monitor_id)
+      values (c, p_pista, ini, ini + make_interval(mins => cl.duracion_min), auth.uid(), 'entrenamiento',
+              round(coalesce(p_precio_alumno, 0) * n, 2), n, nullif(trim(p_notas), ''), p_monitor);
+      ok := ok + 1;
+    exception when exclusion_violation then
+      ocupadas := ocupadas || to_char(ini at time zone cl.zona, 'DD/MM HH24:MI');
+    end;
+  end loop;
+  return json_build_object('creados', ok, 'ocupadas', ocupadas);
+end $$;
+grant execute on function public.crear_entrenamiento(uuid, timestamptz, uuid, int, numeric, text, int) to authenticated;
 
 -- Que la API vea al momento las funciones nuevas
 notify pgrst, 'reload schema';
