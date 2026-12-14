@@ -65,8 +65,8 @@ class MainActivity : ComponentActivity() {
     private val tabs = listOf(
         Tab("PARTIDAS", R.drawable.ic_tab_partidas, "Reservas, partidas abiertas, saldo, bonos, mensajes y tu nivel"),
         Tab("ENTRENAMIENTOS", R.drawable.ic_tab_entrenos, "Biomecánica de tus golpes y guía de técnica"),
-        Tab("MULTIMEDIA", R.drawable.ic_tab_multimedia, "Graba y emite partidos; tus vídeos, resúmenes y repeticiones"),
-        Tab("YO", R.drawable.ic_tab_yo, "Tu perfil, tus números, tu cuenta y ajustes")
+        Tab("MULTIMEDIA", R.drawable.ic_tab_multimedia, "Grabar y emitir partidos, tus vídeos, resúmenes, repeticiones y ajustes de grabación"),
+        Tab("YO", R.drawable.ic_tab_yo, "Tu perfil, tu cuenta del club y la app")
     )
 
     companion object {
@@ -261,6 +261,15 @@ class MainActivity : ComponentActivity() {
         button("Ver un directo del club") { go(ViewerActivity::class.java) }
 
         val matches = MatchStore.list(this@MainActivity)
+        val mains = matches.filter { it.role == Match.ROLE_MAIN }
+        if (mains.isNotEmpty()) {
+            val minutes = mains.sumOf { it.durationMs } / 60000
+            val points = mains.sumOf { it.points.size }
+            val reviews = mains.sumOf { m -> m.markers.count { it.type == "review" } }
+            title("Mis números", 20f)
+            label("${mains.size} partidos grabados · $minutes min de vídeo", 16f, Ui.WHITE)
+            label("$points puntos apuntados · $reviews videoarbitrajes", 16f, Ui.WHITE)
+        }
         title("Partidos grabados", 20f)
         if (matches.isEmpty()) label("Todavía no has grabado ningún partido.")
         for (m in matches.take(5)) addView(MatchCard.view(this@MainActivity, m), lp(12))
@@ -288,6 +297,10 @@ class MainActivity : ComponentActivity() {
         title("Plataforma", 20f)
         label("Los vídeos subidos se pueden ver y descargar desde cualquier sitio.")
         button("Abrir la plataforma de vídeos") { openWeb() }
+
+        title("Ajustes", 20f)
+        label("Calidad, autopausa, cortinillas, videoarbitraje, directo por wifi y subida de vídeos.")
+        button("Ajustes de grabación y directo") { go(SettingsActivity::class.java) }
     }
 
     private fun mediaRow(item: MediaItem, fmt: SimpleDateFormat): View {
@@ -384,15 +397,9 @@ class MainActivity : ComponentActivity() {
             showTab(3)
         }
 
-        // Números
-        val matches = MatchStore.list(ctx).filter { it.role == Match.ROLE_MAIN }
-        val minutes = matches.sumOf { it.durationMs } / 60000
-        val points = matches.sumOf { it.points.size }
-        val reviews = matches.sumOf { m -> m.markers.count { it.type == "review" } }
+        // Números de entrenamiento (los de grabación están en MULTIMEDIA)
         val strokes = TrainingStore.list(ctx).flatMap { it.strokes }
         title("Mis números", 20f)
-        label("${matches.size} partidos grabados · $minutes min de vídeo", 16f, Ui.WHITE)
-        label("$points puntos apuntados · $reviews videoarbitrajes", 16f, Ui.WHITE)
         if (strokes.isEmpty()) {
             label("Aún no has analizado golpes en Entrenamientos", 16f, Ui.GREY)
         } else {
@@ -416,9 +423,7 @@ class MainActivity : ComponentActivity() {
         }
 
         title("Más", 20f)
-        button("Ajustes") { go(SettingsActivity::class.java) }
         button("Buscar actualización de la app") { com.padelgrabber.util.Updater.check(this@MainActivity, silent = false) }
-        button("Plataforma de vídeos") { openWeb() }
         val version = try {
             packageManager.getPackageInfo(packageName, 0).versionName
         } catch (e: Exception) { "" }

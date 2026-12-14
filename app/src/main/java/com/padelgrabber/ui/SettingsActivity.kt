@@ -18,7 +18,7 @@ class SettingsActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val p = Prefs(this)
         screen {
-            title("Ajustes")
+            title("Ajustes de grabación")
 
             title("Plataforma (Supabase)", 20f)
             label("Crea un proyecto gratis en supabase.com, ejecuta el archivo supabase/setup.sql y copia aquí la URL y la clave pública «Publishable key» (Settings › API Keys).")
