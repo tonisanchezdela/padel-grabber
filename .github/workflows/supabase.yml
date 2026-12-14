@@ -19,7 +19,18 @@ jobs:
             echo "::warning::Falta el secreto SUPABASE_DB_URL. No se ha actualizado la base de datos."
             exit 0
           fi
+          python3 - <<'PY'
+          import os, urllib.parse as u
+          d = os.environ["DB"].strip()
+          r = u.urlparse(d)
+          pw = r.password or ""
+          print("Comprobación de la cadena (sin mostrar la contraseña):")
+          print("  esquema:", r.scheme, "| usuario:", r.username, "| servidor:", r.hostname, "| puerto:", r.port, "| base:", r.path)
+          print("  contraseña: %d caracteres | corchetes: %s | espacios: %s | símbolos: %s" % (
+              len(pw), "[" in pw or "]" in pw, " " in pw, any(not c.isalnum() for c in pw)))
+          print("  espacios o saltos al principio/fin de la línea:", d != os.environ["DB"])
+          PY
           sudo apt-get install -y -qq postgresql-client >/dev/null
-          psql "$DB" -v ON_ERROR_STOP=1 -q -f supabase/setup.sql
-          psql "$DB" -v ON_ERROR_STOP=1 -q -f supabase/club.sql
+          psql "$(echo "$DB" | tr -d '[:space:]')" -v ON_ERROR_STOP=1 -q -f supabase/setup.sql
+          psql "$(echo "$DB" | tr -d '[:space:]')" -v ON_ERROR_STOP=1 -q -f supabase/club.sql
           echo "Base de datos actualizada"
