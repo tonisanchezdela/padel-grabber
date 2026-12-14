@@ -21,7 +21,6 @@ import com.padelgrabber.camera.CameraModeActivity
 import com.padelgrabber.club.ClubActivity
 import com.padelgrabber.club.ClubApi
 import com.padelgrabber.club.ClubSection
-import com.padelgrabber.club.bg
 import com.padelgrabber.match.Match
 import com.padelgrabber.match.MatchStore
 import com.padelgrabber.overlay.OverlayRenderer
@@ -79,7 +78,6 @@ class MainActivity : ComponentActivity() {
     private lateinit var topBar: LinearLayout
     private lateinit var topTitle: TextView
     private var current = HOME
-    private var roleChecked = false
     private var mediaFilter = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -167,19 +165,6 @@ class MainActivity : ComponentActivity() {
         val name = prefs.playerName.ifBlank { "" }
         title(if (name.isBlank()) "Menú principal" else "Hola, $name")
         label("¿Qué quieres hacer?")
-        com.padelgrabber.club.ClubApi.init(this@MainActivity)
-        if (com.padelgrabber.club.ClubApi.loggedIn && !roleChecked) {
-            roleChecked = true
-            val wasStaff = com.padelgrabber.club.ClubApi.isStaff
-            bg({ com.padelgrabber.club.ClubApi.refreshRole() }, {}) {
-                if (current == HOME && com.padelgrabber.club.ClubApi.isStaff != wasStaff) showTab(HOME)
-            }
-        }
-        if (com.padelgrabber.club.ClubApi.isStaff) {
-            addView(menuCard(Tab("MASTER", R.drawable.ic_tab_partidas, "Gestión del club: clientes, planificación, economía, pagos, mensajería y multimedia"), true) {
-                com.padelgrabber.club.MasterActivity.open(this@MainActivity)
-            }, lp(14))
-        }
         tabs.forEachIndexed { i, t -> addView(menuCard(t, false) { showTab(i) }, lp(14)) }
     }
 

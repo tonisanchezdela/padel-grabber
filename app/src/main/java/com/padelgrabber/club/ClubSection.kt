@@ -50,9 +50,6 @@ object ClubSection {
                 if (s.unread > 0) {
                     head.row { chip("✉ ${s.unread} mensaje${if (s.unread > 1) "s" else ""} sin leer", primary = true) { ClubActivity.open(act, ClubActivity.MENSAJES) } }
                 }
-                if (s.rol == "admin" || s.rol == "recepcion") {
-                    head.row { chip("Abrir MASTER (gestión del club)") { MasterActivity.open(act) } }
-                }
             }
             fun go(s: String): () -> Unit = { ClubActivity.open(act, s) }
             tiles(listOf(

@@ -18,12 +18,11 @@ App Android para grabar partidas de pádel con el propio móvil. El marcador va 
 
 La misma app tiene dos caras según la cuenta:
 
-- **MASTER** (solo la cuenta del gestor: admin o recepción). Aparece en el menú principal y contiene la gestión completa:
+- **MASTER** (solo la cuenta del gestor: admin o recepción). Es web, por enlace, y no aparece en la app de jugadores: `https://TU_USUARIO.github.io/padel-grabber/admin/`. Contiene la gestión completa:
   **Clientes** (base de datos, ficha con datos personales y notas internas, saldo y movimientos, bonos, cuota, nivel e historial, histórico de partidas),
   **Planificación** (cuadrícula del día: crear, mover, editar, apuntar o quitar jugadores, bloquear y cancelar),
   **Economía** (caja, resumen por periodo, deudas), **Pagos** (de ejemplo, aún sin pasarela), **Mensajería** (a uno o a todos),
   **Multimedia** (vídeos subidos del club), **Noticias y promociones**, **Pistas y precios** y **Datos del club**.
-  También existe el panel web: `https://TU_USUARIO.github.io/padel-grabber/admin/`.
 - **PARTIDAS** (todos los que se dan de alta): partidas abiertas, reservar pista, **mis partidas** (cambiar o borrar las próximas y ver las anteriores),
   **mensajes** con el club y con otros jugadores, **saldo y bonos**, **mi nivel** y noticias.
 
