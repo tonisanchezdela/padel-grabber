@@ -189,7 +189,7 @@
     var start = new Date(day + 'T00:00:00'), end = new Date(start.getTime() + 86400000);
     return Promise.all([
       sb.from('pistas').select('*').eq('club_id', club.id).eq('activa', true).order('orden').then(q),
-      sb.from('reservas').select('*, reserva_jugadores(user_id,importe,pagado_con)').eq('club_id', club.id).eq('estado', 'confirmada')
+      sb.from('reservas').select('*, reserva_jugadores(id,user_id,invitado,importe,pagado_con)').eq('club_id', club.id).eq('estado', 'confirmada')
         .lt('inicio', end.toISOString()).gt('fin', start.toISOString()).then(q),
       loadPlayers()
     ]).then(function (r) {
@@ -211,7 +211,7 @@
           if (b) {
             var cls = b.tipo === 'abierta' ? 'open' : b.tipo === 'bloqueo' ? 'block' : 'priv';
             var who = b.tipo === 'bloqueo' ? (b.notas || 'Bloqueo') : playerName(b.creada_por);
-            var extra = b.tipo === 'abierta' ? ' · ' + b.reserva_jugadores.length + '/' + b.plazas : '';
+            var extra = b.tipo === 'bloqueo' ? '' : ' · ' + b.reserva_jugadores.length + '/' + b.plazas;
             html += '<td><div class="slot ' + cls + '" data-r="' + b.id + '">' + esc(who) + extra + '</div></td>';
           } else {
             html += '<td><div class="slot free' + (s.getTime() < now ? ' past' : '') + '" data-p="' + p.id + '" data-s="' + s.toISOString() + '">Libre</div></td>';
@@ -239,7 +239,9 @@
     modal('<h2>' + esc(p.nombre) + ' · ' + fdt(inicio) + '</h2>' +
       '<label>Tipo</label><select id="bt"><option value="privada">Reserva privada para un socio</option><option value="abierta">Partida abierta (la crea un socio)</option><option value="bloqueo">Bloquear la pista (clases, torneo, mantenimiento…)</option></select>' +
       '<div id="bwho"><label>Jugador</label><select id="bu" style="width:100%">' + playerOptions() + '</select>' +
-      '<label>Pago</label><select id="bp"><option value="recepcion">En recepción</option><option value="monedero">Con su monedero</option><option value="bono">Con su bono</option></select></div>' +
+      '<label>Pago</label><select id="bp"><option value="recepcion">En recepción</option><option value="monedero">Con su monedero</option><option value="bono">Con su bono (solo partida abierta)</option></select>' +
+      '<label>Plazas que ocupa (de 4)</label><select id="bpl"><option>1</option><option>2</option><option>3</option><option>4</option></select>' +
+      '<label>Nombres de sus acompañantes (separados por comas, opcional)</label><input id="binv" style="width:100%"></div>' +
       '<label>Notas</label><input id="bn" style="width:100%" placeholder="Opcional">' +
       '<p class="row"><button class="btn lime" id="bok">Guardar</button><button class="btn" id="bx">Cerrar</button></p>');
     document.getElementById('bt').onchange = function () { document.getElementById('bwho').style.display = this.value === 'bloqueo' ? 'none' : 'block'; };
@@ -247,7 +249,10 @@
     document.getElementById('bok').onclick = function () {
       var tipo = val('bt');
       var params = { p_pista: pista, p_inicio: inicio, p_tipo: tipo, p_notas: val('bn') || null };
-      if (tipo !== 'bloqueo') { params.p_para = val('bu'); params.p_pago = val('bp'); }
+      if (tipo !== 'bloqueo') {
+        params.p_para = val('bu'); params.p_pago = val('bp'); params.p_plazas = parseInt(val('bpl'), 10) || 1;
+        params.p_invitados = val('binv').split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+      }
       rpc('reservar', params).then(function () { closeModal(); toast('Guardado'); go('reservas'); }).catch(fail);
     };
   }
@@ -255,12 +260,15 @@
   function showBooking(b, pistas) {
     var p = pistas.find(function (x) { return x.id === b.pista_id; });
     var jug = b.reserva_jugadores.map(function (j) {
-      return '<li>' + esc(playerName(j.user_id)) + ' · ' + (j.pagado_con === 'monedero' ? eur(j.importe) : esc(j.pagado_con)) + '</li>';
+      var who = j.invitado ? esc(j.invitado) + ' <span class="muted">(acompañante de ' + esc(playerName(j.user_id)) + ')</span>' : '<b>' + esc(playerName(j.user_id)) + '</b>';
+      return '<li>' + who + ' · ' + (j.pagado_con === 'monedero' ? eur(j.importe) : esc(j.pagado_con)) + '</li>';
     }).join('');
+    for (var i = b.reserva_jugadores.length; i < (b.plazas || 4); i++) jug += '<li class="muted">Libre</li>';
     modal('<h2>' + esc(p ? p.nombre : 'Pista') + ' · ' + fdt(b.inicio) + '</h2>' +
       '<p><span class="pill">' + esc(b.tipo) + '</span> Precio pista: ' + eur(b.precio) + '</p>' +
       (b.notas ? '<p class="muted">' + esc(b.notas) + '</p>' : '') +
-      (jug ? '<ul>' + jug + '</ul>' : '') +
+      (b.tipo !== 'bloqueo' ? '<p class="muted">Abre: ' + esc(playerName(b.creada_por)) + (b.nivel_creador != null ? ' · nivel ' + b.nivel_creador : '') +
+        (b.nivel_min != null ? ' · pueden apuntarse ' + b.nivel_min + '–' + b.nivel_max : '') + '</p><ol>' + jug + '</ol>' : '') +
       '<p class="row"><button class="btn red" id="bc">Cancelar reserva (devuelve el dinero)</button><button class="btn" id="bx">Cerrar</button></p>');
     document.getElementById('bx').onclick = closeModal;
     document.getElementById('bc').onclick = function () {
@@ -272,7 +280,7 @@
   // ---------------------------------------------------------------- PARTIDAS ABIERTAS
   function abiertas() {
     return Promise.all([
-      sb.from('reservas').select('*, pistas(nombre), reserva_jugadores(user_id)').eq('club_id', club.id).eq('tipo', 'abierta')
+      sb.from('reservas').select('*, pistas(nombre), reserva_jugadores(user_id,invitado)').eq('club_id', club.id).eq('tipo', 'abierta')
         .eq('estado', 'confirmada').gte('inicio', new Date().toISOString()).order('inicio').then(q),
       loadPlayers()
     ]).then(function (r) {
@@ -280,9 +288,11 @@
       if (!r[0].length) html += '<p class="muted">No hay partidas abiertas.</p>';
       html += '<div class="grid2">' + r[0].map(function (b) {
         return '<div class="card"><b>' + fdt(b.inicio) + '</b> · ' + esc(b.pistas ? b.pistas.nombre : '') +
-          '<div class="muted">Nivel ' + (b.nivel_min != null ? b.nivel_min : '0') + '–' + (b.nivel_max != null ? b.nivel_max : '7') + ' · ' + eur(b.precio / b.plazas) + ' por jugador</div>' +
+          '<div class="muted">Abre ' + esc(playerName(b.creada_por)) + (b.nivel_creador != null ? ' (nivel ' + b.nivel_creador + ')' : '') +
+          ' · niveles ' + (b.nivel_min != null ? b.nivel_min : '0') + '–' + (b.nivel_max != null ? b.nivel_max : '7') + ' · ' + eur(b.precio / b.plazas) + ' por plaza</div>' +
           '<p><span class="pill ' + (b.reserva_jugadores.length >= b.plazas ? '' : 'lime') + '">' + b.reserva_jugadores.length + '/' + b.plazas + '</span> ' +
-          b.reserva_jugadores.map(function (j) { return esc(playerName(j.user_id)); }).join(', ') + '</p>' +
+          b.reserva_jugadores.map(function (j) { return esc(j.invitado || playerName(j.user_id)); }).join(', ') +
+          (b.plazas - b.reserva_jugadores.length > 0 ? ' · <span class="muted">' + (b.plazas - b.reserva_jugadores.length) + ' libres</span>' : '') + '</p>' +
           '<button class="btn small red" data-c="' + b.id + '">Cancelar</button></div>';
       }).join('') + '</div>';
       app.innerHTML = html;

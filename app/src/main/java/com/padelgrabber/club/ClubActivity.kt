@@ -188,6 +188,10 @@ class ClubActivity : ComponentActivity() {
 
     private class ReserveData(val me: Me, val pistas: List<JSONObject>, val reservas: List<JSONObject>)
 
+    /** Campos de una reserva con sus plazas. */
+    private val RES_FIELDS = "id,pista_id,inicio,fin,tipo,precio,plazas,nivel_min,nivel_max,nivel_creador,creada_por,notas," +
+        "pistas(nombre),reserva_jugadores(id,user_id,invitado)"
+
     private fun reservar(day: LocalDate) {
         selectedDay = day
         loading("Reservar pista")
@@ -197,18 +201,20 @@ class ClubActivity : ComponentActivity() {
             val from = day.atStartOfDay(Fmt.zone).toOffsetDateTime().toString()
             val to = day.plusDays(1).atStartOfDay(Fmt.zone).toOffsetDateTime().toString()
             val res = objs(ClubApi.list(
-                "reservas?select=id,pista_id,inicio,fin,tipo&estado=eq.confirmada&club_id=eq.${me.club.id}" +
+                "reservas?select=$RES_FIELDS&estado=eq.confirmada&club_id=eq.${me.club.id}" +
                     "&inicio=lt.${ClubApi.q(to)}&fin=gt.${ClubApi.q(from)}"
             ))
             ReserveData(me, pistas, res)
         }, failScreen("Reservar pista")) { d -> drawReservar(d) }
     }
 
+    private fun seatsOf(r: JSONObject): List<JSONObject> = objs(r.optJSONArray("reserva_jugadores") ?: JSONArray())
+
     private fun drawReservar(d: ReserveData) {
         val now = ZonedDateTime.now(Fmt.zone)
         screen {
             title("Reservar pista")
-            label("${d.me.club.nombre} · turnos de ${d.me.club.duracion} min")
+            label("${d.me.club.nombre} · turnos de ${d.me.club.duracion} min · tu nivel ${d.me.nivel}")
             // Días
             val scroll = HorizontalScrollView(context)
             val days = LinearLayout(context)
@@ -217,8 +223,8 @@ class ClubActivity : ComponentActivity() {
             addView(scroll, lp(10))
             for (i in 0 until 14) {
                 val dd = LocalDate.now(Fmt.zone).plusDays(i.toLong())
-                val label = if (i == 0) "Hoy" else if (i == 1) "Mañana" else Fmt.dayShort(dd.atStartOfDay(Fmt.zone))
-                days.chip(label, primary = dd == selectedDay) { reservar(dd) }
+                val dayName = if (i == 0) "Hoy" else if (i == 1) "Mañana" else Fmt.dayShort(dd.atStartOfDay(Fmt.zone))
+                days.chip(dayName, primary = dd == selectedDay) { reservar(dd) }
             }
             title(Fmt.day(selectedDay.atStartOfDay(Fmt.zone)), 18f)
             if (d.pistas.isEmpty()) label("El club todavía no tiene pistas dadas de alta.")
@@ -232,29 +238,45 @@ class ClubActivity : ComponentActivity() {
                     addView(slotsScroll)
                     var t = selectedDay.atTime(d.me.club.abre).atZone(Fmt.zone)
                     val close = selectedDay.atTime(d.me.club.cierra).atZone(Fmt.zone)
-                    var any = false
                     while (!t.plusMinutes(d.me.club.duracion.toLong()).isAfter(close)) {
                         val start = t
                         val end = t.plusMinutes(d.me.club.duracion.toLong())
-                        val busy = d.reservas.any {
+                        val booking = d.reservas.firstOrNull {
                             it.optString("pista_id") == p.optString("id") &&
                                 Fmt.parse(it.getString("inicio")).isBefore(end) && Fmt.parse(it.getString("fin")).isAfter(start)
                         }
                         val past = start.isBefore(now)
-                        if (!busy && !past) {
-                            any = true
-                            slots.chip(Fmt.hour(start), primary = true) { askReserve(d.me, p, start) }
-                        } else {
-                            val c = slots.chip(Fmt.hour(start)) {}
-                            c.alpha = 0.35f
-                            c.paintFlags = c.paintFlags or android.graphics.Paint.STRIKE_THRU_TEXT_FLAG
+                        when {
+                            past -> {
+                                val c = slots.chip(Fmt.hour(start)) {}
+                                c.alpha = 0.3f
+                            }
+                            booking == null -> slots.chip(Fmt.hour(start), primary = true) { askReserve(d.me, p, start) }
+                            else -> {
+                                val seats = seatsOf(booking)
+                                val free = booking.optInt("plazas", 4) - seats.size
+                                val open = booking.optString("tipo") == "abierta"
+                                val mineIn = seats.any { it.optString("user_id") == uid }
+                                val label = when {
+                                    booking.optString("tipo") == "bloqueo" -> "${Fmt.hour(start)} · club"
+                                    free > 0 -> "${Fmt.hour(start)} · $free libre${if (free > 1) "s" else ""}"
+                                    else -> "${Fmt.hour(start)} · completa"
+                                }
+                                val c = slots.chip(label) {
+                                    if (booking.optString("tipo") != "bloqueo") showBooking(booking)
+                                }
+                                when {
+                                    mineIn -> { c.setTextColor(Ui.NAVY); c.background = Ui.rounded(0xFFFFD60A.toInt(), dp(10).toFloat()) }
+                                    open && free > 0 -> c.background = Ui.rounded(0xFF8957E5.toInt(), dp(10).toFloat())
+                                    else -> c.alpha = 0.45f
+                                }
+                            }
                         }
                         t = end
                     }
-                    if (!any) text("Sin horas libres este día", 13f, Ui.GREY)
                 }
             }
-            label("En verde, las horas libres. Toca una para reservarla.", 13f, Ui.GREY)
+            label("Verde: libre · Morado: partida abierta con huecos · Amarillo: estás apuntado. Toca para ver o apuntarte.", 13f, Ui.GREY)
         }
     }
 
@@ -265,6 +287,35 @@ class ClubActivity : ComponentActivity() {
         r.textSize = 16f
         group.addView(r)
         if (checked) group.check(id)
+    }
+
+    /** Selector de cuántas plazas ocupas (1..max) y nombres de acompañantes. */
+    private class SeatPicker(val group: RadioGroup, val names: EditText) {
+        val count: Int get() = (group.checkedRadioButtonId - 100).coerceAtLeast(1)
+        fun invitados(): JSONArray {
+            val a = JSONArray()
+            names.text.toString().split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach { a.put(it) }
+            return a
+        }
+    }
+
+    private fun seatPicker(col: LinearLayout, max: Int, includesMe: Boolean): SeatPicker {
+        val t = TextView(this)
+        t.text = "¿Cuántas plazas ocupas?"
+        t.textSize = 15f
+        t.setPadding(0, dp(10), 0, 0)
+        col.addView(t)
+        val g = RadioGroup(this)
+        g.orientation = RadioGroup.HORIZONTAL
+        for (i in 1..max) radio(g, if (i == 1 && includesMe) "Solo yo" else "$i", 100 + i, i == 1)
+        col.addView(g)
+        val names = EditText(this)
+        names.hint = "Nombres de tus acompañantes (separados por comas)"
+        names.textSize = 15f
+        names.visibility = if (includesMe) View.GONE else View.VISIBLE
+        g.setOnCheckedChangeListener { _, id -> names.visibility = if (id - 100 > 1 || !includesMe) View.VISIBLE else View.GONE }
+        col.addView(names)
+        return SeatPicker(g, names)
     }
 
     private fun askReserve(me: Me, pista: JSONObject, start: ZonedDateTime) {
@@ -279,24 +330,28 @@ class ClubActivity : ComponentActivity() {
             col.setPadding(dp(20), dp(8), dp(20), 0)
             val info = TextView(this)
             info.text = "${pista.optString("nombre")} · ${Fmt.day(start)} a las ${Fmt.hour(start)}\n" +
-                "Pista entera: ${Fmt.euros(total)}  ·  por jugador: ${Fmt.euros(each)}" +
+                "Pista entera: ${Fmt.euros(total)}  ·  por plaza: ${Fmt.euros(each)}" +
                 if (price.optBoolean("socio")) "\nPrecio de socio" else ""
             info.textSize = 15f
             col.addView(info)
             val tipo = RadioGroup(this)
-            radio(tipo, "Reserva privada (pago la pista entera)", 1, true)
-            radio(tipo, "Partida abierta (pago mi parte y otros se apuntan)", 2)
+            radio(tipo, "Partida abierta: pago mis plazas y el resto se apunta", 2, true)
+            radio(tipo, "Reserva privada: pago la pista entera", 1)
             col.addView(tipo)
             val nivelInfo = TextView(this)
-            nivelInfo.text = "En partida abierta solo se podrán apuntar jugadores de tu nivel (${me.nivel} ± 0,5)."
+            nivelInfo.text = String.format(Fmt.ES, "Partida abierta: se podrán apuntar jugadores de nivel %.2f a %.2f (el tuyo ± 0,25).",
+                (me.nivel - 0.25).coerceAtLeast(0.0), (me.nivel + 0.25).coerceAtMost(7.0))
             nivelInfo.textSize = 13f
             col.addView(nivelInfo)
+            val seats = seatPicker(col, 4, includesMe = true)
             val pago = RadioGroup(this)
             radio(pago, "Pagar con mi monedero", 11, true)
-            radio(pago, "Usar una sesión de mi bono", 12)
+            radio(pago, "Usar sesiones de mi bono (solo partida abierta)", 12)
             radio(pago, "Pagar en recepción", 13)
             col.addView(pago)
-            AlertDialog.Builder(this).setTitle("Reservar").setView(col)
+            val sv = android.widget.ScrollView(this)
+            sv.addView(col)
+            AlertDialog.Builder(this).setTitle("Reservar").setView(sv)
                 .setPositiveButton("Reservar") { _, _ ->
                     val abierta = tipo.checkedRadioButtonId == 2
                     val metodo = when (pago.checkedRadioButtonId) { 12 -> "bono"; 13 -> "recepcion"; else -> "monedero" }
@@ -305,12 +360,11 @@ class ClubActivity : ComponentActivity() {
                         .put("p_inicio", iso)
                         .put("p_tipo", if (abierta) "abierta" else "privada")
                         .put("p_pago", metodo)
-                    if (abierta) {
-                        params.put("p_nivel_min", (me.nivel - 0.5).coerceAtLeast(0.0))
-                        params.put("p_nivel_max", (me.nivel + 0.5).coerceAtMost(7.0))
-                    }
+                        .put("p_plazas", seats.count)
+                        .put("p_invitados", seats.invitados())
                     bg({ ClubApi.rpc("reservar", params) }) {
-                        Ui.toast(this, if (abierta) "Partida creada. ¡A esperar a los demás!" else "¡Pista reservada!")
+                        val free = 4 - seats.count
+                        Ui.toast(this, if (free > 0) "¡Reservado! Quedan $free plazas libres." else "¡Reservado con las 4 plazas!")
                         reservar(selectedDay)
                     }
                 }
@@ -319,9 +373,15 @@ class ClubActivity : ComponentActivity() {
         }
     }
 
-    // ================================================================== PARTIDAS ABIERTAS
+    // ================================================================== PARTIDAS ABIERTAS Y PLAZAS
 
-    private class Open(val r: JSONObject, val players: List<JSONObject>)
+    /** Nombres y niveles de los jugadores de una lista de reservas. */
+    private fun playersFor(list: List<JSONObject>): Map<String, JSONObject> {
+        val ids = list.flatMap { r -> seatsOf(r).map { it.getString("user_id") } + listOf(r.optString("creada_por")) }
+            .filter { it.isNotBlank() && it != "null" }.toSet()
+        if (ids.isEmpty()) return emptyMap()
+        return objs(ClubApi.list("jugadores?select=id,nombre,nivel&id=in.(${ids.joinToString(",")})")).associateBy { it.getString("id") }
+    }
 
     private fun abiertas() {
         loading("Partidas abiertas")
@@ -329,62 +389,108 @@ class ClubActivity : ComponentActivity() {
             val me = loadMe()
             val nowIso = ZonedDateTime.now(Fmt.zone).toOffsetDateTime().toString()
             val list = objs(ClubApi.list(
-                "reservas?select=id,inicio,fin,precio,plazas,nivel_min,nivel_max,creada_por,pistas(nombre),reserva_jugadores(user_id)" +
-                    "&tipo=eq.abierta&estado=eq.confirmada&club_id=eq.${me.club.id}&inicio=gte.${ClubApi.q(nowIso)}&order=inicio&limit=60"
+                "reservas?select=$RES_FIELDS&tipo=eq.abierta&estado=eq.confirmada&club_id=eq.${me.club.id}" +
+                    "&inicio=gte.${ClubApi.q(nowIso)}&order=inicio&limit=60"
             ))
-            val ids = list.flatMap { r -> objs(r.optJSONArray("reserva_jugadores") ?: JSONArray()).map { it.getString("user_id") } }.toSet()
-            val players = if (ids.isEmpty()) emptyMap() else objs(ClubApi.list("jugadores?select=id,nombre,nivel&id=in.(${ids.joinToString(",")})"))
-                .associateBy { it.getString("id") }
-            Pair(me, list.map { r ->
-                Open(r, objs(r.optJSONArray("reserva_jugadores") ?: JSONArray()).mapNotNull { players[it.getString("user_id")] })
-            })
-        }, failScreen("Partidas abiertas")) { (me, list) ->
+            Triple(me, list, playersFor(list))
+        }, failScreen("Partidas abiertas")) { (me, list, players) ->
             screen {
                 title("Partidas abiertas")
-                label("Apúntate a una partida de tu nivel. Tu nivel: ${me.nivel}")
+                label("Tu nivel: ${me.nivel}. Puedes apuntarte a partidas abiertas por jugadores de nivel ±0,25 respecto al tuyo.")
                 if (list.isEmpty()) label("Ahora mismo no hay partidas abiertas. Crea una desde «Reservar pista».", 15f, Ui.WHITE)
-                for (o in list) openCard(this, me, o)
+                for (r in list) bookingCard(this, me, r, players, upcoming = true)
                 button("Crear una partida", primary = true) { section = RESERVAR; show() }
             }
         }
     }
 
-    private fun openCard(col: LinearLayout, me: Me, o: Open) {
-        val r = o.r
+    /** Ficha de una reserva con sus 4 plazas (ocupadas y libres). */
+    private fun showBooking(r: JSONObject) {
+        loading("Reserva")
+        bg({ Triple(loadMe(), r, playersFor(listOf(r))) }, failScreen("Reserva")) { (me, rr, players) ->
+            screen {
+                title("Reserva")
+                bookingCard(this, me, rr, players, upcoming = true)
+                button("Volver") { show() }
+            }
+        }
+    }
+
+    private fun bookingCard(col: LinearLayout, me: Me, r: JSONObject, players: Map<String, JSONObject>, upcoming: Boolean) {
         val start = Fmt.parse(r.getString("inicio"))
         val plazas = r.optInt("plazas", 4)
-        val mine = o.players.any { it.getString("id") == uid }
-        val creator = r.optString("creada_por") == uid
+        val seats = seatsOf(r)
+        val free = plazas - seats.size
+        val abierta = r.optString("tipo") == "abierta"
+        val creatorId = r.optString("creada_por")
+        val creator = creatorId == uid
+        val mineIn = seats.any { it.optString("user_id") == uid }
         val each = r.optDouble("precio") / plazas
-        val nmin = if (r.isNull("nivel_min")) null else r.optDouble("nivel_min")
-        val nmax = if (r.isNull("nivel_max")) null else r.optDouble("nivel_max")
+        val opener = players[creatorId]
+        val nivelCreador = if (r.isNull("nivel_creador")) opener?.optDouble("nivel") else r.optDouble("nivel_creador")
         col.card {
-            text("${Fmt.day(start)} · ${Fmt.hour(start)}", 17f, Ui.WHITE, bold = true)
-            text("${r.optJSONObject("pistas")?.optString("nombre") ?: "Pista"} · ${Fmt.euros(each)} por jugador", 14f, Ui.GREY)
-            if (nmin != null || nmax != null) text("Nivel ${nmin ?: 0.0} – ${nmax ?: 7.0}", 14f, Ui.GREY)
-            text("Jugadores ${o.players.size}/$plazas", 15f, if (o.players.size >= plazas) Ui.GREY else Ui.LIME, bold = true)
-            for (p in o.players) text("• ${p.optString("nombre")} (${p.optDouble("nivel")})", 14f)
-            row {
+            text("${Fmt.day(start)} · ${Fmt.hour(start)}", 17f, if (upcoming) Ui.WHITE else Ui.GREY, bold = true)
+            text("${r.optJSONObject("pistas")?.optString("nombre") ?: "Pista"} · " +
+                (if (abierta) "partida abierta · ${Fmt.euros(each)} por plaza" else "reserva privada"), 14f, Ui.GREY)
+            if (opener != null) {
+                text("Abre: ${opener.optString("nombre")}" + (nivelCreador?.let { String.format(Fmt.ES, " · nivel %.2f", it) } ?: ""), 15f, Ui.WHITE, bold = true)
+            }
+            if (abierta && !r.isNull("nivel_min")) {
+                text(String.format(Fmt.ES, "Pueden apuntarse niveles %.2f – %.2f", r.optDouble("nivel_min"), r.optDouble("nivel_max")), 14f, Ui.LIME)
+            }
+            text("Plazas ${seats.size}/$plazas", 15f, if (free > 0) Ui.LIME else Ui.GREY, bold = true)
+            for ((i, s) in seats.withIndex()) {
+                val owner = players[s.optString("user_id")]
+                val inv = if (s.isNull("invitado")) null else s.optString("invitado")
+                val who = if (inv == null) "${owner?.optString("nombre") ?: "Jugador"}" + (owner?.let { String.format(Fmt.ES, " (%.2f)", it.optDouble("nivel")) } ?: "")
+                else "$inv · acompañante de ${owner?.optString("nombre") ?: "jugador"}"
+                row {
+                    text("${i + 1}. $who", 14f)
+                    if (upcoming && s.optString("user_id") == uid && (inv != null)) {
+                        chip("Quitar") { removeSeat(s.optLong("id")) }
+                    }
+                }
+            }
+            for (i in seats.size until plazas) text("${i + 1}. ○ Libre", 14f, Ui.GREY)
+            if (upcoming) row {
                 when {
-                    creator -> chip("Cancelar partida") { cancel(r.getString("id")) }
-                    mine -> chip("Salirme") { leave(r.getString("id")) }
-                    o.players.size < plazas -> chip("Apuntarme", primary = true) { join(r.getString("id"), each) }
-                    else -> text("Completa", 14f, Ui.GREY)
+                    creator -> {
+                        if (free > 0) chip("Añadir acompañante", primary = true) { join(r, free, each, alreadyIn = true, privada = !abierta) }
+                        chip("Cancelar reserva") { cancel(r.getString("id")) }
+                    }
+                    mineIn -> {
+                        if (free > 0 && abierta) chip("Apuntar a otro", primary = true) { join(r, free, each, alreadyIn = true, privada = false) }
+                        chip("Salirme") { leave(r.getString("id")) }
+                    }
+                    abierta && free > 0 -> chip("Apuntarme", primary = true) { join(r, free, each, alreadyIn = false, privada = false) }
+                    free == 0 -> text("Completa", 14f, Ui.GREY)
                 }
             }
         }
     }
 
-    private fun join(id: String, each: Double) {
+    private fun join(r: JSONObject, free: Int, each: Double, alreadyIn: Boolean, privada: Boolean) {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(20), dp(8), dp(20), 0)
+        val seats = seatPicker(col, free, includesMe = !alreadyIn)
         val pago = RadioGroup(this)
-        pago.setPadding(dp(20), dp(8), dp(20), 0)
-        radio(pago, "Pagar con mi monedero (${Fmt.euros(each)})", 11, true)
-        radio(pago, "Usar una sesión de mi bono", 12)
-        radio(pago, "Pagar en recepción", 13)
-        AlertDialog.Builder(this).setTitle("Apuntarme").setView(pago)
-            .setPositiveButton("Apuntarme") { _, _ ->
+        if (!privada) {
+            val t = TextView(this)
+            t.text = "Cada plaza cuesta ${Fmt.euros(each)}"
+            t.textSize = 14f
+            col.addView(t)
+            radio(pago, "Pagar con mi monedero", 11, true)
+            radio(pago, "Usar sesiones de mi bono", 12)
+            radio(pago, "Pagar en recepción", 13)
+            col.addView(pago)
+        }
+        AlertDialog.Builder(this).setTitle(if (alreadyIn) "Añadir plazas" else "Apuntarme").setView(col)
+            .setPositiveButton("Confirmar") { _, _ ->
                 val metodo = when (pago.checkedRadioButtonId) { 12 -> "bono"; 13 -> "recepcion"; else -> "monedero" }
-                bg({ ClubApi.rpc("unirse_partida", JSONObject().put("p_reserva", id).put("p_pago", metodo)) }) {
+                val params = JSONObject().put("p_reserva", r.getString("id")).put("p_pago", metodo)
+                    .put("p_plazas", seats.count).put("p_invitados", seats.invitados())
+                bg({ ClubApi.rpc("unirse_partida", params) }) {
                     Ui.toast(this, "¡Apuntado!")
                     show()
                 }
@@ -392,9 +498,19 @@ class ClubActivity : ComponentActivity() {
             .setNegativeButton("Cancelar", null).show()
     }
 
+    private fun removeSeat(id: Long) {
+        AlertDialog.Builder(this).setTitle("¿Quitar este acompañante?")
+            .setPositiveButton("Quitar") { _, _ ->
+                bg({ ClubApi.rpc("quitar_plaza", JSONObject().put("p_plaza", id)) }) {
+                    Ui.toast(this, "Plaza liberada")
+                    show()
+                }
+            }.setNegativeButton("No", null).show()
+    }
+
     private fun leave(id: String) {
         AlertDialog.Builder(this).setTitle("¿Salirte de la partida?")
-            .setMessage("Si falta poco para la partida puede que no se te devuelva el dinero.")
+            .setMessage("Se quitan tu plaza y las de tus acompañantes. Si falta poco para la partida puede que no se devuelva el dinero.")
             .setPositiveButton("Salirme") { _, _ ->
                 bg({ ClubApi.rpc("salir_partida", JSONObject().put("p_reserva", id)) }) {
                     Ui.toast(this, "Te has salido de la partida")
@@ -419,42 +535,25 @@ class ClubActivity : ComponentActivity() {
     private fun misReservas() {
         loading("Mis reservas")
         bg({
-            objs(ClubApi.list(
-                "reserva_jugadores?select=importe,pagado_con,reservas(id,inicio,fin,tipo,estado,precio,creada_por,pistas(nombre))" +
-                    "&user_id=eq.${ClubApi.q(uid)}"
-            )).mapNotNull { j -> j.optJSONObject("reservas")?.let { Pair(j, it) } }
-                .filter { it.second.optString("estado") == "confirmada" }
-                .sortedBy { it.second.getString("inicio") }
-        }, failScreen("Mis reservas")) { list ->
+            val me = loadMe()
+            val mine = objs(ClubApi.list("reserva_jugadores?select=reserva_id&user_id=eq.${ClubApi.q(uid)}"))
+                .map { it.getString("reserva_id") }.toSet()
+            val list = if (mine.isEmpty()) emptyList() else objs(ClubApi.list(
+                "reservas?select=$RES_FIELDS&estado=eq.confirmada&id=in.(${mine.joinToString(",")})&order=inicio"
+            ))
+            Triple(me, list, playersFor(list))
+        }, failScreen("Mis reservas")) { (me, list, players) ->
             val now = ZonedDateTime.now(Fmt.zone)
-            val next = list.filter { Fmt.parse(it.second.getString("fin")).isAfter(now) }
-            val past = list.filter { !Fmt.parse(it.second.getString("fin")).isAfter(now) }.reversed().take(20)
+            val next = list.filter { Fmt.parse(it.getString("fin")).isAfter(now) }
+            val past = list.filter { !Fmt.parse(it.getString("fin")).isAfter(now) }.reversed().take(20)
             screen {
                 title("Mis reservas")
                 if (next.isEmpty()) label("No tienes reservas próximas.", 15f, Ui.WHITE)
-                for ((j, r) in next) bookingCard(this, j, r, upcoming = true)
+                for (r in next) bookingCard(this, me, r, players, upcoming = true)
                 button("Reservar pista", primary = true) { section = RESERVAR; show() }
                 if (past.isNotEmpty()) {
                     title("Anteriores", 18f)
-                    for ((j, r) in past) bookingCard(this, j, r, upcoming = false)
-                }
-            }
-        }
-    }
-
-    private fun bookingCard(col: LinearLayout, j: JSONObject, r: JSONObject, upcoming: Boolean) {
-        val start = Fmt.parse(r.getString("inicio"))
-        val creator = r.optString("creada_por") == uid
-        val abierta = r.optString("tipo") == "abierta"
-        col.card {
-            text("${Fmt.day(start)} · ${Fmt.hour(start)}", 16f, if (upcoming) Ui.WHITE else Ui.GREY, bold = true)
-            val pago = when (j.optString("pagado_con")) { "bono" -> "con bono"; "recepcion" -> "en recepción"; else -> Fmt.euros(j.optDouble("importe")) }
-            text("${r.optJSONObject("pistas")?.optString("nombre") ?: "Pista"} · ${if (abierta) "partida abierta" else "reserva privada"} · $pago", 14f, Ui.GREY)
-            if (upcoming) {
-                row {
-                    if (creator) chip("Cancelar") { cancel(r.getString("id")) }
-                    else if (abierta) chip("Salirme") { leave(r.getString("id")) }
-                    if (abierta) chip("Ver partida") { section = ABIERTAS; show() }
+                    for (r in past) bookingCard(this, me, r, players, upcoming = false)
                 }
             }
         }
@@ -562,6 +661,7 @@ class ClubActivity : ComponentActivity() {
                 "reserva_jugadores?select=reservas(id,inicio,tipo,estado,pistas(nombre))&user_id=eq.${ClubApi.q(uid)}"
             )).mapNotNull { it.optJSONObject("reservas") }
                 .filter { it.optString("estado") == "confirmada" && Fmt.parse(it.getString("inicio")).isAfter(now) }
+                .distinctBy { it.optString("id") }
             val open = objs(ClubApi.list(
                 "reservas?select=id,inicio,plazas,reserva_jugadores(user_id)&tipo=eq.abierta&estado=eq.confirmada" +
                     "&club_id=eq.${me.club.id}&inicio=gte.${ClubApi.q(nowIso)}&inicio=lt.${ClubApi.q(toIso)}"

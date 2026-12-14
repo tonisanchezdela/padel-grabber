@@ -14,6 +14,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.core.content.FileProvider
 import com.padelgrabber.R
 import com.padelgrabber.camera.CameraModeActivity
@@ -58,26 +59,42 @@ class LogoView(ctx: Context) : View(ctx) {
  */
 class MainActivity : ComponentActivity() {
 
-    private class Tab(val title: String, val icon: Int)
+    private class Tab(val title: String, val icon: Int, val desc: String)
 
     private val tabs = listOf(
-        Tab("PARTIDAS", R.drawable.ic_tab_partidas),
-        Tab("ENTRENAMIENTOS", R.drawable.ic_tab_entrenos),
-        Tab("MULTIMEDIA", R.drawable.ic_tab_multimedia),
-        Tab("YO", R.drawable.ic_tab_yo)
+        Tab("PARTIDAS", R.drawable.ic_tab_partidas, "Reservas, partidas abiertas, monedero, bonos, mensajes y grabación de partidos"),
+        Tab("ENTRENAMIENTOS", R.drawable.ic_tab_entrenos, "Biomecánica de tus golpes y guía de técnica"),
+        Tab("MULTIMEDIA", R.drawable.ic_tab_multimedia, "Tus vídeos: resúmenes, repeticiones y partidos completos"),
+        Tab("YO", R.drawable.ic_tab_yo, "Tu perfil, tus números, tu cuenta y ajustes")
     )
+
+    companion object {
+        /** -1 = menú general */
+        private const val HOME = -1
+    }
 
     private lateinit var prefs: Prefs
     private lateinit var content: FrameLayout
-    private val tabViews = ArrayList<LinearLayout>()
-    private var current = 0
+    private lateinit var topBar: LinearLayout
+    private lateinit var topTitle: TextView
+    private var current = HOME
     private var mediaFilter = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
-        current = prefs.mainTab.coerceIn(0, tabs.size - 1)
+        current = savedInstanceState?.getInt("section", HOME) ?: HOME
         buildShell()
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (current != HOME) showTab(HOME) else finish()
+            }
+        })
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("section", current)
     }
 
     override fun onResume() {
@@ -93,60 +110,95 @@ class MainActivity : ComponentActivity() {
         root.setBackgroundColor(Ui.NAVY)
         root.fitsSystemWindows = true
 
-        root.addView(LogoView(this), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
+        val logo = LogoView(this)
+        logo.setOnClickListener { showTab(HOME) }
+        root.addView(logo, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
+
+        // Barra para volver al menú general
+        topBar = LinearLayout(this)
+        topBar.orientation = LinearLayout.HORIZONTAL
+        topBar.gravity = Gravity.CENTER_VERTICAL
+        topBar.setBackgroundColor(Ui.NAVY2)
+        topBar.setPadding(dp(10), dp(6), dp(16), dp(6))
+        val back = TextView(this)
+        back.text = "←  Menú"
+        back.typeface = Ui.BOLD
+        back.textSize = 16f
+        back.setTextColor(Ui.NAVY)
+        back.background = Ui.rounded(Ui.LIME, dp(10).toFloat())
+        back.setPadding(dp(14), dp(8), dp(14), dp(8))
+        back.setOnClickListener { showTab(HOME) }
+        topBar.addView(back)
+        topTitle = TextView(this)
+        topTitle.typeface = Ui.BOLD
+        topTitle.textSize = 16f
+        topTitle.setTextColor(Ui.GREY)
+        topTitle.setPadding(dp(14), 0, 0, 0)
+        topBar.addView(topTitle)
+        root.addView(topBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         content = FrameLayout(this)
         root.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-
-        val line = View(this)
-        line.setBackgroundColor(Ui.NAVY3)
-        root.addView(line, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
-
-        val bar = LinearLayout(this)
-        bar.orientation = LinearLayout.HORIZONTAL
-        bar.setBackgroundColor(Ui.NAVY2)
-        bar.setPadding(dp(4), dp(6), dp(4), dp(6))
-        tabs.forEachIndexed { i, t ->
-            val item = LinearLayout(this)
-            item.orientation = LinearLayout.VERTICAL
-            item.gravity = Gravity.CENTER
-            val icon = ImageView(this)
-            icon.setImageResource(t.icon)
-            item.addView(icon, LinearLayout.LayoutParams(dp(26), dp(26)))
-            val label = TextView(this)
-            label.text = t.title
-            label.typeface = Ui.BOLD
-            label.textSize = 10.5f
-            label.isSingleLine = true
-            label.gravity = Gravity.CENTER
-            label.setPadding(0, dp(3), 0, 0)
-            item.addView(label)
-            item.setOnClickListener { showTab(i) }
-            bar.addView(item, LinearLayout.LayoutParams(0, dp(58), 1f).apply { leftMargin = dp(2); rightMargin = dp(2) })
-            tabViews.add(item)
-        }
-        root.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         setContentView(root)
     }
 
     private fun showTab(i: Int) {
         current = i
-        prefs.mainTab = i
-        tabViews.forEachIndexed { idx, item ->
-            val sel = idx == i
-            val color = if (sel) Ui.LIME else Ui.GREY
-            (item.getChildAt(0) as ImageView).setColorFilter(color, PorterDuff.Mode.SRC_IN)
-            (item.getChildAt(1) as TextView).setTextColor(color)
-            item.background = if (sel) Ui.rounded(0x22C6FF00, dp(12).toFloat()) else null
-        }
+        topBar.visibility = if (i == HOME) View.GONE else View.VISIBLE
+        if (i != HOME) topTitle.text = tabs[i].title
         content.removeAllViews()
         val v = when (i) {
+            HOME -> home()
             0 -> partidas()
             1 -> entrenamientos()
             2 -> multimedia()
             else -> yo()
         }
         content.addView(v, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    // ------------------------------------------------------------------ MENÚ GENERAL
+
+    private fun home(): View = page {
+        val name = prefs.playerName.ifBlank { "" }
+        title(if (name.isBlank()) "Menú principal" else "Hola, $name")
+        label("¿Qué quieres hacer?")
+        tabs.forEachIndexed { i, t ->
+            val card = LinearLayout(context)
+            card.orientation = LinearLayout.HORIZONTAL
+            card.gravity = Gravity.CENTER_VERTICAL
+            card.background = Ui.rounded(Ui.NAVY2, dp(18).toFloat(), Ui.NAVY3, dp(1))
+            card.setPadding(dp(18), dp(20), dp(18), dp(20))
+            val iconBox = FrameLayout(context)
+            iconBox.background = Ui.rounded(0x22C6FF00, dp(16).toFloat())
+            val icon = ImageView(context)
+            icon.setImageResource(t.icon)
+            icon.setColorFilter(Ui.LIME, PorterDuff.Mode.SRC_IN)
+            iconBox.addView(icon, FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER))
+            card.addView(iconBox, LinearLayout.LayoutParams(dp(60), dp(60)))
+            val texts = LinearLayout(context)
+            texts.orientation = LinearLayout.VERTICAL
+            texts.setPadding(dp(16), 0, 0, 0)
+            val tt = TextView(context)
+            tt.text = t.title
+            tt.typeface = Ui.BOLD
+            tt.textSize = 21f
+            tt.setTextColor(Ui.WHITE)
+            texts.addView(tt)
+            val dd = TextView(context)
+            dd.text = t.desc
+            dd.textSize = 13.5f
+            dd.setTextColor(Ui.GREY)
+            texts.addView(dd)
+            card.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val arrow = TextView(context)
+            arrow.text = "›"
+            arrow.textSize = 30f
+            arrow.setTextColor(Ui.LIME)
+            card.addView(arrow)
+            card.setOnClickListener { showTab(i) }
+            addView(card, lp(14))
+        }
     }
 
     private fun go(cls: Class<*>) = startActivity(Intent(this, cls))

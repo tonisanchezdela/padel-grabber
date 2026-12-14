@@ -102,6 +102,7 @@ create table if not exists public.reservas (
   creado      timestamptz not null default now(),
   check (fin > inicio)
 );
+alter table public.reservas add column if not exists nivel_creador numeric(3,2);
 do $$ begin
   alter table public.reservas add constraint reservas_sin_solape
     exclude using gist (pista_id with =, tstzrange(inicio, fin) with &&) where (estado = 'confirmada');
@@ -109,14 +110,27 @@ exception when duplicate_object or duplicate_table then null; end $$;
 create index if not exists reservas_club_inicio_idx on public.reservas (club_id, inicio);
 
 create table if not exists public.reserva_jugadores (
+  id          bigint generated always as identity primary key,
   reserva_id  uuid not null references public.reservas(id) on delete cascade,
   user_id     uuid not null references public.profiles(id) on delete cascade,
+  invitado    text,                                -- nombre del acompañante (null = el propio jugador)
   importe     numeric(10,2) not null default 0,
-  pagado_con  text not null default 'monedero',   -- monedero, bono, recepcion
+  pagado_con  text not null default 'monedero',   -- monedero, bono, recepcion, incluido
   bono_id     uuid,
-  unido       timestamptz not null default now(),
-  primary key (reserva_id, user_id)
+  unido       timestamptz not null default now()
 );
+-- Instalaciones anteriores: una plaza por jugador → ahora varias plazas por jugador
+do $$ begin
+  if not exists (select 1 from information_schema.columns
+                 where table_schema = 'public' and table_name = 'reserva_jugadores' and column_name = 'id') then
+    alter table public.reserva_jugadores drop constraint if exists reserva_jugadores_pkey;
+    alter table public.reserva_jugadores add column id bigint generated always as identity primary key;
+  end if;
+end $$;
+alter table public.reserva_jugadores add column if not exists invitado text;
+create index if not exists reserva_jugadores_reserva_idx on public.reserva_jugadores (reserva_id);
+create unique index if not exists reserva_jugadores_titular_idx
+  on public.reserva_jugadores (reserva_id, user_id) where invitado is null;
 
 create table if not exists public.bonos (
   id            uuid primary key default gen_random_uuid(),
@@ -298,7 +312,7 @@ begin
     insert into public.movimientos (user_id, club_id, importe, saldo_despues, tipo, concepto, reserva_id, creado_por)
     values (u, c, 0, null, 'bono', conc || ' (' || b.nombre || ')', r, auth.uid());
     return b.id;
-  elsif metodo = 'recepcion' then
+  elsif metodo in ('recepcion', 'incluido') then
     return null;
   else
     raise exception 'Forma de pago no válida';
@@ -318,10 +332,43 @@ end $$;
 
 -- ---------------------------------------------------------------- Reservas y partidas
 
+-- Quita las versiones anteriores (cambian los parámetros)
+drop function if exists public.reservar(uuid, timestamptz, text, text, numeric, numeric, text, uuid);
+drop function if exists public.unirse_partida(uuid, text);
+
+-- Ocupa n plazas (la primera del jugador, el resto acompañantes) cobrando cada una (uso interno)
+create or replace function public._ocupar(r public.reservas, u uuid, n int, metodo text, invitados text[], titular boolean, parte numeric, conc text)
+returns void language plpgsql security definer set search_path = public as $$
+declare
+  i int;
+  bono uuid;
+  nombre_inv text;
+  quien text;
+begin
+  select nombre into quien from public.profiles where id = u;
+  for i in 1..n loop
+    if metodo = 'incluido' then
+      bono := null;
+    else
+      bono := public._cobrar(u, r.club_id, parte, metodo, r.id, conc);
+    end if;
+    if i = 1 and titular then
+      nombre_inv := null;
+    else
+      nombre_inv := coalesce(nullif(trim(invitados[case when titular then i - 1 else i end]), ''), 'Acompañante de ' || coalesce(quien, 'jugador'));
+    end if;
+    insert into public.reserva_jugadores (reserva_id, user_id, importe, pagado_con, bono_id, invitado)
+    values (r.id, u, case when metodo in ('monedero', 'recepcion') then parte else 0 end, metodo, bono, nombre_inv);
+  end loop;
+end $$;
+
+-- p_plazas: cuántas plazas ocupa quien reserva (1 a 4). p_invitados: nombres de sus acompañantes.
+-- Privada: paga la pista entera y solo él puede completar las plazas.
+-- Abierta: paga su parte por plaza y el resto se puede apuntar si su nivel está a ±0,25 del suyo.
 create or replace function public.reservar(
   p_pista uuid, p_inicio timestamptz,
   p_tipo text default 'privada', p_pago text default 'monedero',
-  p_nivel_min numeric default null, p_nivel_max numeric default null,
+  p_plazas int default 1, p_invitados text[] default null,
   p_notas text default null, p_para uuid default null)
 returns uuid language plpgsql security definer set search_path = public as $$
 declare
@@ -329,11 +376,12 @@ declare
   u uuid;
   c uuid;
   cl public.clubs;
+  r public.reservas;
   f timestamptz;
   pr numeric;
   parte numeric;
-  rid uuid;
-  bono uuid;
+  niv numeric;
+  n int := greatest(1, least(4, coalesce(p_plazas, 1)));
   hora_ini time;
   hora_fin time;
   conc text;
@@ -346,6 +394,7 @@ begin
   if u <> yo and not public.es_staff(c) then raise exception 'Solo el club puede reservar para otra persona'; end if;
   if p_tipo = 'bloqueo' and not public.es_staff(c) then raise exception 'Solo el club puede bloquear pistas'; end if;
   if p_tipo not in ('privada', 'abierta', 'bloqueo') then raise exception 'Tipo de reserva no válido'; end if;
+  if p_tipo = 'privada' and p_pago = 'bono' then raise exception 'Una reserva privada se paga con el monedero o en recepción'; end if;
   if p_inicio < now() - interval '5 minutes' then raise exception 'Esa hora ya ha pasado'; end if;
 
   f := p_inicio + make_interval(mins => cl.duracion_min);
@@ -355,63 +404,84 @@ begin
     raise exception 'El club está cerrado a esa hora (de % a %)', to_char(cl.abre, 'HH24:MI'), to_char(cl.cierra, 'HH24:MI');
   end if;
 
-  if p_tipo = 'bloqueo' then
-    pr := 0;
-  else
-    pr := public.precio_turno(c, p_inicio, public.es_socio(u, c));
-  end if;
-  parte := case when p_tipo = 'abierta' then round(pr / 4, 2) else pr end;
+  select nivel into niv from public.profiles where id = u;
+  pr := case when p_tipo = 'bloqueo' then 0 else public.precio_turno(c, p_inicio, public.es_socio(u, c)) end;
+  parte := round(pr / 4, 2);
 
   begin
-    insert into public.reservas (club_id, pista_id, inicio, fin, creada_por, tipo, precio, nivel_min, nivel_max, notas)
-    values (c, p_pista, p_inicio, f, u, p_tipo, pr, p_nivel_min, p_nivel_max, p_notas)
-    returning id into rid;
+    insert into public.reservas (club_id, pista_id, inicio, fin, creada_por, tipo, precio, plazas,
+                                 nivel_creador, nivel_min, nivel_max, notas)
+    values (c, p_pista, p_inicio, f, u, p_tipo, pr, 4, niv,
+            case when p_tipo = 'abierta' then greatest(0, niv - 0.25) end,
+            case when p_tipo = 'abierta' then least(7, niv + 0.25) end,
+            p_notas)
+    returning * into r;
   exception when exclusion_violation then
     raise exception 'Esa pista ya está reservada a esa hora';
   end;
 
-  if p_tipo <> 'bloqueo' then
-    conc := (case when p_tipo = 'abierta' then 'Partida ' else 'Reserva ' end)
-            || to_char(p_inicio at time zone cl.zona, 'DD/MM HH24:MI');
-    bono := public._cobrar(u, c, parte, p_pago, rid, conc);
-    insert into public.reserva_jugadores (reserva_id, user_id, importe, pagado_con, bono_id)
-    values (rid, u, case when p_pago = 'bono' then 0 else parte end, p_pago, bono);
+  if p_tipo = 'bloqueo' then return r.id; end if;
+  conc := (case when p_tipo = 'abierta' then 'Partida ' else 'Reserva ' end)
+          || to_char(p_inicio at time zone cl.zona, 'DD/MM HH24:MI');
+  if p_tipo = 'privada' then
+    -- La pista entera la paga quien reserva; sus acompañantes van incluidos
+    perform public._cobrar(u, c, pr, p_pago, r.id, conc);
+    insert into public.reserva_jugadores (reserva_id, user_id, importe, pagado_con)
+    values (r.id, u, case when p_pago = 'recepcion' then 0 else pr end, p_pago);
+    if n > 1 then
+      perform public._ocupar(r, u, n - 1, 'incluido', p_invitados, false, 0, conc);
+    end if;
+  else
+    perform public._ocupar(r, u, n, p_pago, p_invitados, true, parte, conc);
   end if;
-  return rid;
+  return r.id;
 end $$;
 
-create or replace function public.unirse_partida(p_reserva uuid, p_pago text default 'monedero')
+-- Apuntarse (o apuntar más plazas) a una reserva.
+-- Abierta: cualquiera con nivel a ±0,25 de quien la abrió, pagando su parte por plaza.
+-- Privada: solo quien reservó puede completar plazas con acompañantes (ya pagadas).
+create or replace function public.unirse_partida(p_reserva uuid, p_pago text default 'monedero',
+                                                 p_plazas int default 1, p_invitados text[] default null)
 returns void language plpgsql security definer set search_path = public as $$
 declare
   yo uuid := auth.uid();
   r public.reservas;
   cl public.clubs;
-  n int;
+  ocupadas int;
+  n int := greatest(1, least(4, coalesce(p_plazas, 1)));
   mi_nivel numeric;
-  parte numeric;
-  bono uuid;
+  ya boolean;
+  conc text;
 begin
   if yo is null then raise exception 'Tienes que iniciar sesión'; end if;
   select * into r from public.reservas where id = p_reserva for update;
-  if not found or r.estado <> 'confirmada' then raise exception 'Esa partida ya no existe'; end if;
-  if r.tipo <> 'abierta' then raise exception 'Esa reserva no es una partida abierta'; end if;
+  if not found or r.estado <> 'confirmada' then raise exception 'Esa reserva ya no existe'; end if;
   if r.inicio < now() then raise exception 'La partida ya ha empezado'; end if;
-  if exists (select 1 from public.reserva_jugadores where reserva_id = r.id and user_id = yo) then
-    raise exception 'Ya estás apuntado a esta partida';
+  if r.tipo = 'bloqueo' then raise exception 'Esa pista está bloqueada por el club'; end if;
+  select count(*) into ocupadas from public.reserva_jugadores where reserva_id = r.id;
+  if ocupadas + n > r.plazas then
+    raise exception 'Solo quedan % plazas libres', r.plazas - ocupadas;
   end if;
-  select count(*) into n from public.reserva_jugadores where reserva_id = r.id;
-  if n >= r.plazas then raise exception 'La partida está completa'; end if;
-  select nivel into mi_nivel from public.profiles where id = yo;
-  if (r.nivel_min is not null and mi_nivel < r.nivel_min) or (r.nivel_max is not null and mi_nivel > r.nivel_max) then
-    raise exception 'Tu nivel (%) no está dentro del de la partida', mi_nivel;
-  end if;
+  ya := exists (select 1 from public.reserva_jugadores where reserva_id = r.id and user_id = yo and invitado is null);
   select * into cl from public.clubs where id = r.club_id;
-  parte := round(r.precio / r.plazas, 2);
-  bono := public._cobrar(yo, r.club_id, parte, p_pago, r.id, 'Partida ' || to_char(r.inicio at time zone cl.zona, 'DD/MM HH24:MI'));
-  insert into public.reserva_jugadores (reserva_id, user_id, importe, pagado_con, bono_id)
-  values (r.id, yo, case when p_pago = 'bono' then 0 else parte end, p_pago, bono);
+  conc := 'Partida ' || to_char(r.inicio at time zone cl.zona, 'DD/MM HH24:MI');
+
+  if r.tipo = 'privada' then
+    if r.creada_por is distinct from yo then raise exception 'Es una reserva privada: solo quien reservó puede apuntar jugadores'; end if;
+    perform public._ocupar(r, yo, n, 'incluido', p_invitados, false, 0, conc);
+    return;
+  end if;
+
+  if not ya then
+    select nivel into mi_nivel from public.profiles where id = yo;
+    if (r.nivel_min is not null and mi_nivel < r.nivel_min) or (r.nivel_max is not null and mi_nivel > r.nivel_max) then
+      raise exception 'Tu nivel (%) no está dentro del de la partida (% – %)', mi_nivel, r.nivel_min, r.nivel_max;
+    end if;
+  end if;
+  perform public._ocupar(r, yo, n, p_pago, p_invitados, not ya, round(r.precio / r.plazas, 2), conc);
 end $$;
 
+-- Salir de una partida: quita todas tus plazas (la tuya y las de tus acompañantes)
 create or replace function public.salir_partida(p_reserva uuid)
 returns void language plpgsql security definer set search_path = public as $$
 declare
@@ -419,17 +489,42 @@ declare
   r public.reservas;
   cl public.clubs;
   rj public.reserva_jugadores;
+  a_tiempo boolean;
 begin
   select * into r from public.reservas where id = p_reserva for update;
   if not found then raise exception 'Esa partida no existe'; end if;
-  if r.creada_por = yo then raise exception 'Has creado tú la partida: cancélala en lugar de salirte'; end if;
-  select * into rj from public.reserva_jugadores where reserva_id = r.id and user_id = yo;
-  if not found then raise exception 'No estás apuntado a esta partida'; end if;
-  select * into cl from public.clubs where id = r.club_id;
-  if r.inicio - make_interval(hours => cl.horas_cancelacion) > now() then
-    perform public._devolver(rj, r.club_id, 'Devolución partida ' || to_char(r.inicio at time zone cl.zona, 'DD/MM HH24:MI'));
+  if r.creada_por = yo then raise exception 'Has creado tú la reserva: cancélala o quita solo a tus acompañantes'; end if;
+  if not exists (select 1 from public.reserva_jugadores where reserva_id = r.id and user_id = yo) then
+    raise exception 'No estás apuntado a esta partida';
   end if;
+  select * into cl from public.clubs where id = r.club_id;
+  a_tiempo := r.inicio - make_interval(hours => cl.horas_cancelacion) > now();
+  for rj in select * from public.reserva_jugadores where reserva_id = r.id and user_id = yo loop
+    if a_tiempo then
+      perform public._devolver(rj, r.club_id, 'Devolución partida ' || to_char(r.inicio at time zone cl.zona, 'DD/MM HH24:MI'));
+    end if;
+  end loop;
   delete from public.reserva_jugadores where reserva_id = r.id and user_id = yo;
+end $$;
+
+-- Quitar una plaza de acompañante (la devuelve si hay tiempo)
+create or replace function public.quitar_plaza(p_plaza bigint)
+returns void language plpgsql security definer set search_path = public as $$
+declare
+  rj public.reserva_jugadores;
+  r public.reservas;
+  cl public.clubs;
+begin
+  select * into rj from public.reserva_jugadores where id = p_plaza;
+  if not found then raise exception 'Esa plaza ya no existe'; end if;
+  select * into r from public.reservas where id = rj.reserva_id for update;
+  if rj.user_id <> auth.uid() and not public.es_staff(r.club_id) then raise exception 'Esa plaza no es tuya'; end if;
+  if rj.invitado is null and r.creada_por = rj.user_id then raise exception 'Para quitarte tú, cancela la reserva'; end if;
+  select * into cl from public.clubs where id = r.club_id;
+  if r.inicio - make_interval(hours => cl.horas_cancelacion) > now() or public.es_staff(r.club_id) then
+    perform public._devolver(rj, r.club_id, 'Devolución plaza ' || to_char(r.inicio at time zone cl.zona, 'DD/MM HH24:MI'));
+  end if;
+  delete from public.reserva_jugadores where id = rj.id;
 end $$;
 
 create or replace function public.cancelar_reserva(p_reserva uuid)
@@ -682,11 +777,13 @@ grant select on public.jugadores to authenticated;
 revoke execute on function public._mover_saldo(uuid, uuid, numeric, text, text, uuid, boolean) from public, anon, authenticated;
 revoke execute on function public._cobrar(uuid, uuid, numeric, text, uuid, text) from public, anon, authenticated;
 revoke execute on function public._devolver(public.reserva_jugadores, uuid, text) from public, anon, authenticated;
+revoke execute on function public._ocupar(public.reservas, uuid, int, text, text[], boolean, numeric, text) from public, anon, authenticated;
 revoke execute on function public.nuevo_usuario() from public, anon, authenticated;
 
 grant execute on function public.precio_para(uuid, timestamptz) to authenticated;
-grant execute on function public.reservar(uuid, timestamptz, text, text, numeric, numeric, text, uuid) to authenticated;
-grant execute on function public.unirse_partida(uuid, text) to authenticated;
+grant execute on function public.reservar(uuid, timestamptz, text, text, int, text[], text, uuid) to authenticated;
+grant execute on function public.unirse_partida(uuid, text, int, text[]) to authenticated;
+grant execute on function public.quitar_plaza(bigint) to authenticated;
 grant execute on function public.salir_partida(uuid) to authenticated;
 grant execute on function public.cancelar_reserva(uuid) to authenticated;
 grant execute on function public.recargar(uuid, numeric, text) to authenticated;
