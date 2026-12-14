@@ -125,12 +125,12 @@
   function names(id) { return val(id).split(',').map(function (x) { return x.trim(); }).filter(Boolean); }
 
   // ------------------------------------------------------------ navegación
-  var VIEWS = { menu: menu, partidas: home, abiertas: abiertas, reservar: reservar, mis: misPartidas, mensajes: mensajes, saldo: saldo, nivel: nivel,
+  var VIEWS = { menu: menu, partidas: home, abiertas: abiertas, reservar: reservar, mis: misPartidas, mensajes: mensajes, saldo: saldo, nivel: nivel, clasif: clasif,
     noticias: noticias, login: login, entrenos: entrenos, guia: guia, multimedia: multimedia, yo: yo };
   var PARENT = { partidas: 'menu', entrenos: 'menu', multimedia: 'menu', yo: 'menu', login: 'menu', guia: 'entrenos',
-    abiertas: 'partidas', reservar: 'partidas', mis: 'partidas', mensajes: 'partidas', saldo: 'partidas', nivel: 'partidas', noticias: 'partidas' };
+    abiertas: 'partidas', reservar: 'partidas', mis: 'partidas', mensajes: 'partidas', saldo: 'partidas', nivel: 'partidas', noticias: 'partidas', clasif: 'partidas' };
   var NAMES = { menu: 'Menú', partidas: 'Partidas', entrenos: 'Entrenamientos' };
-  var NEEDS_LOGIN = { partidas: 1, abiertas: 1, reservar: 1, mis: 1, mensajes: 1, saldo: 1, nivel: 1, noticias: 1 };
+  var NEEDS_LOGIN = { partidas: 1, abiertas: 1, reservar: 1, mis: 1, mensajes: 1, saldo: 1, nivel: 1, noticias: 1, clasif: 1 };
   function go(v) {
     if (!VIEWS[v]) v = 'menu';
     if (NEEDS_LOGIN[v] && !me) { afterLogin = v; v = 'login'; }
@@ -217,9 +217,11 @@
       sb.from('monederos').select('saldo').eq('user_id', uid).maybeSingle().then(q),
       sb.from('reserva_jugadores').select('reservas(inicio,estado,pistas(nombre))').eq('user_id', uid).then(q),
       sb.from('mensajes').select('id,de').order('creado', { ascending: false }).limit(100).then(q),
-      sb.from('mensajes_leidos').select('mensaje_id').eq('user_id', uid).then(q)
+      sb.from('mensajes_leidos').select('mensaje_id').eq('user_id', uid).then(q),
+      sb.from('resultados').select('pareja_a,pareja_b,registrado_por').eq('estado', 'pendiente').then(q).catch(function () { return []; })
     ]).then(function (r) {
       var saldo = r[0] ? Number(r[0].saldo) : 0;
+      var porConfirmar = r[4].filter(function (x) { var riv = x.pareja_a.indexOf(x.registrado_por) >= 0 ? x.pareja_b : x.pareja_a; return riv.indexOf(uid) >= 0; }).length;
       var next = r[1].map(function (x) { return x.reservas; }).filter(function (x) { return x && x.estado === 'confirmada' && x.inicio > nowIso; })
         .sort(function (a, b) { return a.inicio < b.inicio ? -1 : 1; })[0];
       var read = {}; r[3].forEach(function (x) { read[x.mensaje_id] = 1; });
@@ -227,11 +229,13 @@
       var T = [['abiertas', '🙋', 'Partidas abiertas', 'Apúntate a una de tu nivel'], ['reservar', '📅', 'Reservar pista', 'Elige día, pista y hora'],
         ['mis', '🎾', 'Mis partidas', 'Próximas y anteriores'], ['mensajes', '✉️', 'Mensajes' + (unread ? ' (' + unread + ')' : ''), 'Con el club y jugadores'],
         ['saldo', '💶', 'Saldo y bonos', 'Monedero, bonos y cuota'], ['nivel', '📈', 'Mi nivel', 'Tu nivel y su historial'],
+        ['clasif', '🏆', 'Clasificación', 'Ligas por nivel'],
         ['noticias', '📰', 'Noticias', 'Novedades y promociones']];
       app.innerHTML = '<h1>Hola, ' + esc((me.nombre || '').split(' ')[0] || 'jugador') + '</h1><p class="muted">' + esc(club.nombre) + '</p>' +
         '<div class="card"><div class="row" style="justify-content:space-between"><div><div class="muted">Saldo</div><div class="big ' + (saldo < 0 ? 'neg' : 'lime') + '">' + eur(saldo) + '</div></div>' +
         '<div style="text-align:right"><div class="muted">Nivel</div><div class="big">' + niv(me.nivel) + '</div></div></div>' +
         (next ? '<p>Próxima: <b>' + fday(next.inicio) + ' a las ' + fhour(next.inicio) + '</b> · ' + esc(next.pistas ? next.pistas.nombre : '') + '</p>' : '<p class="muted">No tienes partidas próximas.</p>') +
+        (porConfirmar ? '<button class="chip prim" data-go="mis">⚖ ' + porConfirmar + ' resultado' + (porConfirmar > 1 ? 's' : '') + ' por confirmar</button>' : '') +
         (unread ? '<button class="chip prim" data-go="mensajes">✉ ' + unread + ' mensaje' + (unread > 1 ? 's' : '') + ' sin leer</button>' : '') + '</div>' +
         '<div class="tiles">' + T.map(function (t) { return '<div class="tile" data-go="' + t[0] + '"><i>' + t[1] + '</i><b>' + t[2] + '</b><span>' + t[3] + '</span></div>'; }).join('') + '</div>' +
         '';
@@ -359,7 +363,7 @@
   }
 
   // ------------------------------------------------------------ tarjeta de reserva con 4 plazas
-  function card(r, P, upcoming) {
+  function card(r, P, upcoming, RS) {
     var seats = r.reserva_jugadores || [], plazas = r.plazas || 4, free = plazas - seats.length;
     var abierta = r.tipo === 'abierta', creator = r.creada_por === uid;
     var mineIn = seats.some(function (s) { return s.user_id === uid; });
@@ -377,6 +381,30 @@
       h += '<div class="seat">' + (i + 1) + '. ' + who + (upcoming && s.user_id === uid && s.invitado ? ' <button class="chip" data-a="quitar" data-s="' + s.id + '">Quitar</button>' : '') + '</div>';
     });
     for (var i = seats.length; i < plazas; i++) h += '<div class="seat muted">' + (i + 1) + '. ○ Libre</div>';
+    if (!upcoming && RS) {
+      var res = RS[r.id];
+      if (res) {
+        var nm = function (a) { return a.map(function (u) { return P[u] ? P[u].nombre : 'jugador'; }).join(' y '); };
+        var win = res.ganador === 'A' ? res.pareja_a : res.pareja_b, lose = res.ganador === 'A' ? res.pareja_b : res.pareja_a;
+        var txt = 'Ganaron ' + esc(nm(win)) + ' a ' + esc(nm(lose)) + (res.sets ? ' · <b>' + esc(res.sets) + '</b>' : '');
+        if (res.estado === 'pendiente') {
+          var rivals = res.pareja_a.indexOf(res.registrado_por) >= 0 ? res.pareja_b : res.pareja_a;
+          var left = Math.max(1, Math.ceil((new Date(res.creado).getTime() + 864e5 - Date.now()) / 36e5));
+          if (rivals.indexOf(uid) >= 0) {
+            h += '<div class="appnote" style="margin-top:8px"><b>Confirma el resultado</b><p>' + txt + '</p><p class="muted">Lo puso ' + esc(P[res.registrado_por] ? P[res.registrado_por].nombre : 'un jugador') +
+              '. Si no respondes, se confirma solo en ' + left + ' h.</p><button class="chip prim" data-a="confirmar" data-r="' + r.id + '">✓ Es correcto</button>' +
+              '<button class="chip" data-a="rechazar" data-r="' + r.id + '">No es correcto</button></div>';
+          } else {
+            h += '<p style="margin-top:8px">' + txt + '</p><p class="muted">⏳ Esperando a que la otra pareja lo confirme (se confirma solo en ' + left + ' h).</p>';
+          }
+        } else {
+          var mine = win.indexOf(uid) >= 0 ? '<b class="lime">✓ Ganaste</b> · ' : lose.indexOf(uid) >= 0 ? '<b class="neg">Perdiste</b> · ' : '';
+          h += '<p style="margin-top:8px">' + mine + txt + '</p>';
+        }
+      } else if (mineIn && r.tipo !== 'bloqueo' && new Date(r.inicio) < new Date()) {
+        h += '<button class="chip prim" data-a="resultado" data-r="' + r.id + '" style="margin-top:8px">Poner resultado</button>';
+      }
+    }
     if (upcoming && r.estado !== 'cancelada') {
       h += '<div style="margin-top:8px">';
       var id = ' data-r="' + r.id + '"';
@@ -405,7 +433,41 @@
       if (a === 'salir') { if (confirm('¿Salirte de la partida? Se quitan tu plaza y las de tus acompañantes.')) rpc('salir_partida', { p_reserva: r.id }).then(function () { toast('Te has salido'); reload(); }).catch(fail); }
       if (a === 'borrar') { if (confirm('¿Borrar la reserva? Si es con tiempo, se devuelve el dinero a todos.')) rpc('cancelar_reserva', { p_reserva: r.id }).then(function (m) { toast(m || 'Reserva cancelada'); reload(); }).catch(fail); }
       if (a === 'mover') mover(r, reload);
+      if (a === 'resultado') resultSheet(r, reload);
+      if (a === 'confirmar') rpc('confirmar_resultado', { p_reserva: r.id }).then(function () { toast('Resultado confirmado'); reload(); }).catch(fail);
+      if (a === 'rechazar') {
+        sheet('<h2>No es correcto</h2><p class="muted">Se borrará y avisaremos a quien lo puso para que lo ponga bien.</p><label>¿Qué pasó? (opcional)</label><input id="rm">' +
+          '<button class="btn prim block" id="rmok">Enviar</button><button class="btn block" id="rmx">Cancelar</button>');
+        $('rmx').onclick = close;
+        $('rmok').onclick = function () { rpc('rechazar_resultado', { p_reserva: r.id, p_motivo: val('rm') }).then(function () { close(); toast('Avisado. El resultado se ha quitado'); reload(); }).catch(fail); };
+      }
     };
+  }
+
+  function resultSheet(r, reload) {
+    var tit = [];
+    r.reserva_jugadores.forEach(function (s) { if (!s.invitado && tit.indexOf(s.user_id) < 0) tit.push(s.user_id); });
+    var others = tit.filter(function (u) { return u !== uid; });
+    playersFor([r]).then(function (P) {
+      if (!others.length) { toast('Para puntuar hace falta al menos un rival con cuenta en el club', true); return; }
+      sheet('<h2>Resultado</h2><p class="muted">' + fday(r.inicio) + ' · ' + esc(r.pistas ? r.pistas.nombre : '') + ' · partido a 3 sets</p>' +
+        '<label>¿Con quién jugaste?</label>' + others.map(function (u, i) { return opt('pa', u, esc(P[u] ? P[u].nombre : 'jugador'), i === 0); }).join('') +
+        opt('pa', '', 'Con un acompañante sin cuenta', others.length < 2 && false) +
+        '<label>¿Quién ganó?</label>' + opt('gn', 'yo', 'Ganamos', true) + opt('gn', 'ellos', 'Perdimos', false) +
+        '<label>Marcador (opcional)</label><input id="rs" placeholder="6-4 3-6 7-5">' +
+        '<p class="muted">Lo recibirá la otra pareja para que cualquiera de los dos lo confirme; si nadie responde en 24 horas, se confirma solo. Ganar suma ' + niv(club.nivel_victoria != null ? club.nivel_victoria : 0.01) + ' a tu nivel y ' + (club.puntos_victoria != null ? club.puntos_victoria : 1) +
+        ' punto en la clasificación de tu nivel. Perder resta ' + niv(club.nivel_derrota != null ? club.nivel_derrota : 0.01) + ' a tu nivel.</p>' +
+        '<button class="btn prim block" id="rok">Guardar resultado</button><button class="btn block" id="rx">Cancelar</button>');
+      $('rx').onclick = close;
+      $('rok').onclick = function () {
+        var partner = radio('pa'), mine = [uid].concat(partner ? [partner] : []);
+        var rivals = tit.filter(function (u) { return mine.indexOf(u) < 0; });
+        if (!rivals.length) { toast('Tiene que haber al menos un rival con cuenta', true); return; }
+        if (rivals.length > 2) { toast('Hay más de 4 jugadores con cuenta: elige bien a tu pareja', true); return; }
+        rpc('registrar_resultado', { p_reserva: r.id, p_pareja_a: mine, p_pareja_b: rivals, p_ganador: radio('gn') === 'yo' ? 'A' : 'B', p_sets: val('rs') })
+          .then(function () { close(); toast('Resultado enviado. Falta que lo confirme la otra pareja'); reload(); }).catch(fail);
+      };
+    });
   }
 
   function seatPicker(max, includesMe) {
@@ -534,14 +596,20 @@
   function misPartidas() {
     return sb.from('reserva_jugadores').select('reserva_id').eq('user_id', uid).then(q).then(function (rows) {
       var ids = rows.map(function (x) { return x.reserva_id; }).filter(function (x, i, a) { return a.indexOf(x) === i; });
-      if (!ids.length) return [[], {}];
-      return sb.from('reservas').select(RES).in('id', ids).eq('estado', 'confirmada').order('inicio').then(q).then(function (l) { return playersFor(l).then(function (P) { return [l, P]; }); });
+      if (!ids.length) return [[], {}, {}];
+      return Promise.all([
+        sb.from('reservas').select(RES).in('id', ids).eq('estado', 'confirmada').order('inicio').then(q),
+        sb.from('resultados').select('reserva_id,pareja_a,pareja_b,ganador,sets,estado,registrado_por,creado').in('reserva_id', ids).then(q)
+      ]).then(function (y) {
+        var RS = {}; y[1].forEach(function (z) { RS[z.reserva_id] = z; });
+        return playersFor(y[0]).then(function (P) { return [y[0], P, RS]; });
+      });
     }).then(function (x) {
-      var list = x[0], P = x[1], now = new Date().toISOString();
+      var list = x[0], P = x[1], RS = x[2], now = new Date().toISOString();
       var next = list.filter(function (r) { return r.fin > now; }), past = list.filter(function (r) { return r.fin <= now; }).reverse().slice(0, 40);
       app.innerHTML = '<h1>Mis partidas</h1><h2>Próximas</h2>' + (next.length ? next.map(function (r) { return card(r, P, true); }).join('') : '<p>No tienes partidas próximas.</p>') +
         '<div class="row"><button class="btn prim" data-go="reservar">Reservar pista</button><button class="btn" data-go="abiertas">Partidas abiertas</button></div>' +
-        '<h2>Partidos anteriores</h2>' + (past.length ? past.map(function (r) { return card(r, P, false); }).join('') : '<p class="muted">Todavía no has jugado ninguna.</p>');
+        '<h2>Partidos anteriores</h2>' + (past.length ? past.map(function (r) { return card(r, P, false, RS); }).join('') : '<p class="muted">Todavía no has jugado ninguna.</p>');
       bindCards(list, misPartidas);
       var bc = app.onclick;
       app.onclick = function (e) { var g = e.target.closest('[data-go]'); if (g) { go(g.dataset.go); return; } bc(e); };
@@ -648,6 +716,33 @@
         $('dv').onclick = close;
       }, 1400);
     };
+  }
+
+  // ------------------------------------------------------------ clasificación por ligas
+  var ligaSel = null;
+  function clasif() {
+    return sb.from('ligas').select('*').eq('activa', true).order('orden').then(q).then(function (ligas) {
+      if (!ligas.length) { app.innerHTML = '<h1>Clasificación</h1><p class="muted">El club todavía no ha creado las ligas.</p>'; return; }
+      var mia = ligas.find(function (l) { return me.nivel >= l.nivel_min && (l.nivel_max == null || me.nivel < l.nivel_max); });
+      if (!ligaSel || !ligas.some(function (l) { return l.id === ligaSel; })) ligaSel = (mia || ligas[0]).id;
+      return rpc('clasificacion', { p_liga: ligaSel }).then(function (rows) {
+        rows = rows || [];
+        var yo = rows.find(function (x) { return x.user_id === uid; });
+        app.innerHTML = '<h1>Clasificación</h1><p class="muted">Una liga por nivel. Ganar suma puntos en la liga de tu nivel; perder no puntúa.</p><div class="scroll">' +
+          ligas.map(function (l) { return '<button class="chip' + (l.id === ligaSel ? ' prim' : '') + '" data-l="' + l.id + '">' + esc(l.nombre) + (mia && mia.id === l.id ? ' ★' : '') + '</button>'; }).join('') + '</div>' +
+          (yo ? '<div class="card"><div class="row" style="justify-content:space-between"><div><div class="muted">Tu puesto</div><div class="big lime">' + yo.posicion + 'º</div></div>' +
+            '<div style="text-align:right"><div class="muted">Puntos</div><div class="big">' + yo.puntos + '</div></div></div><p class="muted">' + yo.jugados + ' jugados · ' + yo.ganados + ' ganados · ' + yo.perdidos + ' perdidos</p></div>' : '') +
+          (rows.length ? '<div class="card" style="padding:6px 10px"><table style="width:100%;border-collapse:collapse"><tr class="muted" style="font-size:13px"><td>#</td><td>Jugador</td><td style="text-align:right">Pts</td><td style="text-align:right">PJ</td><td style="text-align:right">PG</td><td style="text-align:right">PP</td></tr>' +
+            rows.map(function (x) {
+              var st = x.user_id === uid ? ' style="color:var(--lime);font-weight:800"' : '';
+              return '<tr' + st + '><td style="padding:8px 4px;border-top:1px solid var(--navy3)">' + x.posicion + '</td><td style="border-top:1px solid var(--navy3)">' + esc(x.nombre) +
+                ' <span class="muted">' + niv(x.nivel) + '</span></td><td style="text-align:right;border-top:1px solid var(--navy3)"><b>' + x.puntos + '</b></td><td style="text-align:right;border-top:1px solid var(--navy3)">' + x.jugados +
+                '</td><td style="text-align:right;border-top:1px solid var(--navy3)">' + x.ganados + '</td><td style="text-align:right;border-top:1px solid var(--navy3)">' + x.perdidos + '</td></tr>';
+            }).join('') + '</table></div>' : '<p class="muted">Todavía no hay partidos puntuados en esta liga.</p>') +
+          '<p class="muted">Pon el resultado de tus partidos en «Mis partidas» › Partidos anteriores.</p>';
+        app.onclick = function (e) { var b = e.target.closest('[data-l]'); if (b) { ligaSel = b.dataset.l; go('clasif'); } };
+      });
+    });
   }
 
   // ------------------------------------------------------------ nivel

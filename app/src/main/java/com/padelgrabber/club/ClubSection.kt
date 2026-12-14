@@ -18,7 +18,8 @@ object ClubSection {
         val rol: String,
         val saldo: Double,
         val next: JSONObject?,
-        val unread: Int
+        val unread: Int,
+        val toConfirm: Int
     )
 
     fun fill(act: Activity, col: LinearLayout) {
@@ -47,6 +48,9 @@ object ClubSection {
                     val st = Fmt.parse(n.getString("inicio"))
                     head.text("Próxima: ${Fmt.day(st)} a las ${Fmt.hour(st)} · ${n.optJSONObject("pistas")?.optString("nombre") ?: ""}", 14f)
                 }
+                if (s.toConfirm > 0) {
+                    head.row { chip("⚖ ${s.toConfirm} resultado${if (s.toConfirm > 1) "s" else ""} por confirmar", primary = true) { ClubActivity.open(act, ClubActivity.MIS_RESERVAS) } }
+                }
                 if (s.unread > 0) {
                     head.row { chip("✉ ${s.unread} mensaje${if (s.unread > 1) "s" else ""} sin leer", primary = true) { ClubActivity.open(act, ClubActivity.MENSAJES) } }
                 }
@@ -59,6 +63,7 @@ object ClubSection {
                 Triple("Mensajes", "Con el club y con otros jugadores", go(ClubActivity.MENSAJES)),
                 Triple("Saldo y bonos", "Tu monedero, bonos y cuota", go(ClubActivity.MONEDERO)),
                 Triple("Mi nivel", "Tu nivel y su historial", go(ClubActivity.NIVEL)),
+                Triple("Clasificación", "Ligas por nivel", go(ClubActivity.CLASIFICACION)),
                 Triple("Noticias", "Novedades y promociones del club", go(ClubActivity.NOTICIAS))
             ))
         }
@@ -80,7 +85,15 @@ object ClubSection {
         val msgs = objs(ClubApi.list("mensajes?select=id,de&order=creado.desc&limit=100"))
         val read = objs(ClubApi.list("mensajes_leidos?select=mensaje_id&user_id=eq.$q")).map { it.getString("mensaje_id") }.toSet()
         val unread = msgs.count { it.optString("de") != uid && it.getString("id") !in read }
-        return Summary(p.optString("nombre"), p.optDouble("nivel", 2.5), p.optString("rol"), saldo, next, unread)
+        val pend = try {
+            objs(ClubApi.list("resultados?select=pareja_a,pareja_b,registrado_por&estado=eq.pendiente")).count { x ->
+                val a = x.optJSONArray("pareja_a"); val b = x.optJSONArray("pareja_b")
+                fun has(arr: JSONArray?, v: String) = arr != null && (0 until arr.length()).any { arr.getString(it) == v }
+                val rivals = if (has(a, x.optString("registrado_por"))) b else a
+                has(rivals, uid)
+            }
+        } catch (_: Exception) { 0 }
+        return Summary(p.optString("nombre"), p.optDouble("nivel", 2.5), p.optString("rol"), saldo, next, unread, pend)
     }
 
     @Suppress("unused")

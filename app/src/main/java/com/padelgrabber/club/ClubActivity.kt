@@ -49,6 +49,7 @@ class ClubActivity : ComponentActivity() {
         const val NOTICIAS = "noticias"
         const val PROMOS = "promos"
         const val NIVEL = "nivel"
+        const val CLASIFICACION = "clasificacion"
 
         fun open(ctx: Context, section: String) {
             ctx.startActivity(Intent(ctx, ClubActivity::class.java).putExtra(EXTRA_SECTION, section))
@@ -83,6 +84,7 @@ class ClubActivity : ComponentActivity() {
             NOTICIAS -> noticias()
             PROMOS -> promos()
             NIVEL -> nivel()
+            CLASIFICACION -> clasificacion()
             else -> finish()
         }
     }
@@ -416,7 +418,8 @@ class ClubActivity : ComponentActivity() {
         }
     }
 
-    private fun bookingCard(col: LinearLayout, me: Me, r: JSONObject, players: Map<String, JSONObject>, upcoming: Boolean) {
+    private fun bookingCard(col: LinearLayout, me: Me, r: JSONObject, players: Map<String, JSONObject>, upcoming: Boolean,
+                            results: Map<String, JSONObject>? = null) {
         val start = Fmt.parse(r.getString("inicio"))
         val plazas = r.optInt("plazas", 4)
         val seats = seatsOf(r)
@@ -452,6 +455,7 @@ class ClubActivity : ComponentActivity() {
                 }
             }
             for (i in seats.size until plazas) text("${i + 1}. ○ Libre", 14f, Ui.GREY)
+            if (!upcoming && results != null) resultView(this, r, players, results[r.getString("id")], mineIn)
             if (upcoming) row {
                 when {
                     creator -> {
@@ -542,8 +546,14 @@ class ClubActivity : ComponentActivity() {
             val list = if (mine.isEmpty()) emptyList() else objs(ClubApi.list(
                 "reservas?select=$RES_FIELDS&estado=eq.confirmada&id=in.(${mine.joinToString(",")})&order=inicio"
             ))
+            val ids = list.map { it.getString("id") }
+            val results = if (ids.isEmpty()) emptyMap() else objs(ClubApi.list(
+                "resultados?select=reserva_id,pareja_a,pareja_b,ganador,sets,estado,registrado_por,creado&reserva_id=in.(${ids.joinToString(",")})"
+            )).associateBy { it.getString("reserva_id") }
+            results0 = results
             Triple(me, list, playersFor(list))
         }, failScreen("Mis partidas")) { (me, list, players) ->
+            val results = results0
             val now = ZonedDateTime.now(Fmt.zone)
             val next = list.filter { Fmt.parse(it.getString("fin")).isAfter(now) }
             val past = list.filter { !Fmt.parse(it.getString("fin")).isAfter(now) }.reversed().take(40)
@@ -559,8 +569,158 @@ class ClubActivity : ComponentActivity() {
                 title("Partidos anteriores", 18f)
                 if (past.isEmpty()) label("Todavía no has jugado ninguna.")
                 if (past.isNotEmpty()) {
-                    for (r in past) bookingCard(this, me, r, players, upcoming = false)
+                    for (r in past) bookingCard(this, me, r, players, upcoming = false, results = results)
                 }
+            }
+        }
+    }
+
+    // ================================================================== RESULTADOS
+
+    @Volatile private var results0: Map<String, JSONObject> = emptyMap()
+
+    private fun idList(a: JSONArray?): List<String> = if (a == null) emptyList() else (0 until a.length()).map { a.getString(it) }
+
+    private fun resultView(col: LinearLayout, r: JSONObject, players: Map<String, JSONObject>, res: JSONObject?, mineIn: Boolean) {
+        fun names(l: List<String>) = l.joinToString(" y ") { players[it]?.optString("nombre") ?: "jugador" }
+        with(col) {
+            if (res == null) {
+                if (mineIn && r.optString("tipo") != "bloqueo" && Fmt.parse(r.getString("inicio")).isBefore(ZonedDateTime.now(Fmt.zone))) {
+                    row { chip("Poner resultado", primary = true) { askResult(r, players) } }
+                }
+                return
+            }
+            val a = idList(res.optJSONArray("pareja_a"))
+            val b = idList(res.optJSONArray("pareja_b"))
+            val win = if (res.optString("ganador") == "A") a else b
+            val lose = if (res.optString("ganador") == "A") b else a
+            val sets = res.optString("sets").let { if (it.isBlank() || it == "null") "" else " · $it" }
+            val txt = "Ganaron ${names(win)} a ${names(lose)}$sets"
+            if (res.optString("estado") == "pendiente") {
+                val reg = res.optString("registrado_por")
+                val rivals = if (reg in a) b else a
+                val left = try {
+                    val ms = Fmt.parse(res.getString("creado")).plusHours(24).toInstant().toEpochMilli() - System.currentTimeMillis()
+                    (ms / 3_600_000L + 1).coerceAtLeast(1)
+                } catch (_: Exception) { 24L }
+                if (uid in rivals) {
+                    text("Confirma el resultado", 16f, Ui.LIME, bold = true)
+                    text(txt, 14f)
+                    text("Lo puso ${players[reg]?.optString("nombre") ?: "un jugador"}. Si no respondes, se confirma solo en $left h.", 13f, Ui.GREY)
+                    row {
+                        chip("✓ Es correcto", primary = true) {
+                            bg({ ClubApi.rpc("confirmar_resultado", JSONObject().put("p_reserva", r.getString("id"))) }) {
+                                Ui.toast(this@ClubActivity, "Resultado confirmado"); show()
+                            }
+                        }
+                        chip("No es correcto") { rejectResult(r.getString("id")) }
+                    }
+                } else {
+                    text(txt, 14f)
+                    text("⏳ Esperando a que la otra pareja lo confirme (se confirma solo en $left h).", 13f, Ui.GREY)
+                }
+            } else {
+                val prefix = when (uid) { in win -> "✓ Ganaste · "; in lose -> "Perdiste · "; else -> "" }
+                text(prefix + txt, 14f, if (uid in win) Ui.LIME else Ui.WHITE, bold = uid in win || uid in lose)
+            }
+        }
+    }
+
+    private fun askResult(r: JSONObject, players: Map<String, JSONObject>) {
+        val tit = seatsOf(r).filter { it.isNull("invitado") }.map { it.getString("user_id") }.distinct()
+        val others = tit.filter { it != uid }
+        if (others.isEmpty()) { Ui.toast(this, "Para puntuar hace falta al menos un rival con cuenta en el club"); return }
+        val col = ClubDialogs.column(this)
+        val info = TextView(this)
+        info.text = "¿Con quién jugaste?"
+        info.textSize = 15f
+        col.addView(info)
+        val partner = ClubDialogs.radios(this, col, others.map { players[it]?.optString("nombre") ?: "jugador" } + "Con un acompañante sin cuenta")
+        val info2 = TextView(this)
+        info2.text = "¿Quién ganó? (partido a 3 sets)"
+        info2.textSize = 15f
+        col.addView(info2)
+        val won = ClubDialogs.radios(this, col, listOf("Ganamos", "Perdimos"))
+        val sets = ClubDialogs.field(this, col, "Marcador (opcional), p. ej. 6-4 3-6 7-5")
+        val note = TextView(this)
+        note.text = "Lo recibirá la otra pareja para que cualquiera de los dos lo confirme. Si nadie responde en 24 horas, se confirma solo."
+        note.textSize = 13f
+        col.addView(note)
+        AlertDialog.Builder(this).setTitle("Resultado").setView(ClubDialogs.scroll(this, col))
+            .setPositiveButton("Enviar") { _, _ ->
+                val pi = ClubDialogs.index(partner)
+                val mine = listOf(uid) + (if (pi < others.size) listOf(others[pi]) else emptyList())
+                val rivals = tit.filter { it !in mine }
+                if (rivals.isEmpty()) { Ui.toast(this, "Tiene que haber al menos un rival con cuenta"); return@setPositiveButton }
+                if (rivals.size > 2) { Ui.toast(this, "Hay más de 4 jugadores con cuenta: elige bien a tu pareja"); return@setPositiveButton }
+                val pa = JSONArray(); mine.forEach { pa.put(it) }
+                val pb = JSONArray(); rivals.forEach { pb.put(it) }
+                val params = JSONObject().put("p_reserva", r.getString("id")).put("p_pareja_a", pa).put("p_pareja_b", pb)
+                    .put("p_ganador", if (ClubDialogs.index(won) == 0) "A" else "B").put("p_sets", sets.text.toString())
+                bg({ ClubApi.rpc("registrar_resultado", params) }) {
+                    Ui.toast(this, "Resultado enviado. Falta que lo confirme la otra pareja")
+                    show()
+                }
+            }.setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun rejectResult(id: String) {
+        val col = ClubDialogs.column(this)
+        val m = ClubDialogs.field(this, col, "¿Qué pasó? (opcional)")
+        AlertDialog.Builder(this).setTitle("No es correcto")
+            .setMessage("Se borrará y avisaremos a quien lo puso para que lo ponga bien.").setView(col)
+            .setPositiveButton("Enviar") { _, _ ->
+                bg({ ClubApi.rpc("rechazar_resultado", JSONObject().put("p_reserva", id).put("p_motivo", m.text.toString())) }) {
+                    Ui.toast(this, "Avisado. El resultado se ha quitado"); show()
+                }
+            }.setNegativeButton("Cancelar", null).show()
+    }
+
+    // ================================================================== CLASIFICACIÓN
+
+    private var ligaSel: String? = null
+
+    private fun clasificacion() {
+        loading("Clasificación")
+        bg({
+            val me = loadMe()
+            val ligas = objs(ClubApi.list("ligas?select=*&activa=eq.true&club_id=eq.${me.club.id}&order=orden"))
+            val mia = ligas.firstOrNull { me.nivel >= it.optDouble("nivel_min") && (it.isNull("nivel_max") || me.nivel < it.optDouble("nivel_max")) }
+            val sel = ligas.firstOrNull { it.optString("id") == ligaSel } ?: mia ?: ligas.firstOrNull()
+            ligaSel = sel?.optString("id")
+            val rows = if (sel == null) emptyList() else objs(JSONArray(ClubApi.rpc("clasificacion", JSONObject().put("p_liga", sel.getString("id")))))
+            listOf(ligas, rows, listOfNotNull(mia))
+        }, failScreen("Clasificación")) { (ligas, rows, miaL) ->
+            val mia = miaL.firstOrNull()
+            screen {
+                title("Clasificación")
+                label("Una liga por nivel. Ganar suma puntos en la liga de tu nivel; perder no puntúa.")
+                if (ligas.isEmpty()) { label("El club todavía no ha creado las ligas.", 15f, Ui.WHITE); return@screen }
+                val sc = HorizontalScrollView(context)
+                val chips = LinearLayout(context)
+                chips.orientation = LinearLayout.HORIZONTAL
+                sc.addView(chips)
+                addView(sc, lp(8))
+                for (l in ligas) {
+                    val id = l.getString("id")
+                    chips.chip(l.optString("nombre") + if (mia?.optString("id") == id) " ★" else "", primary = id == ligaSel) { ligaSel = id; clasificacion() }
+                }
+                val yo = rows.firstOrNull { it.optString("user_id") == uid }
+                if (yo != null) card {
+                    text("Tu puesto: ${yo.optInt("posicion")}º · ${yo.optInt("puntos")} puntos", 18f, Ui.LIME, bold = true)
+                    text("${yo.optInt("jugados")} jugados · ${yo.optInt("ganados")} ganados · ${yo.optInt("perdidos")} perdidos", 14f, Ui.GREY)
+                }
+                if (rows.isEmpty()) label("Todavía no hay partidos puntuados en esta liga.")
+                else card {
+                    text("#   Jugador · Pts · PJ · PG · PP", 13f, Ui.GREY, bold = true)
+                    for (x in rows) {
+                        val mine = x.optString("user_id") == uid
+                        text("${x.optInt("posicion")}.  ${x.optString("nombre")} (${String.format(Fmt.ES, "%.2f", x.optDouble("nivel"))}) · " +
+                            "${x.optInt("puntos")} pts · ${x.optInt("jugados")} · ${x.optInt("ganados")} · ${x.optInt("perdidos")}",
+                            15f, if (mine) Ui.LIME else Ui.WHITE, bold = mine)
+                    }
+                }
+                label("Pon el resultado de tus partidos en «Mis partidas» › Partidos anteriores.", 13f, Ui.GREY)
             }
         }
     }

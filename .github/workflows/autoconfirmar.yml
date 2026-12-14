@@ -1,0 +1,26 @@
+name: Confirmar resultados pendientes (24 h)
+
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+jobs:
+  confirmar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Confirmar los resultados con más de 24 horas sin respuesta
+        env:
+          DB: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          if [ -z "$DB" ]; then echo "Falta SUPABASE_DB_URL"; exit 0; fi
+          export DB="$(python3 -c "
+          import os, urllib.parse as u
+          r = u.urlsplit(os.environ['DB'].strip())
+          pw = u.unquote(r.password or '')
+          host = r.hostname + (':' + str(r.port) if r.port else '')
+          print(u.urlunsplit((r.scheme, u.quote(r.username, safe='.') + ':' + u.quote(pw, safe='') + '@' + host, r.path, r.query, r.fragment)))
+          ")"
+          echo "::add-mask::$DB"
+          sudo apt-get install -y -qq postgresql-client >/dev/null
+          psql "$DB" -v ON_ERROR_STOP=1 -tAc "select public.autoconfirmar_resultados()" | sed 's/^/Confirmados ahora: /'

@@ -28,6 +28,8 @@ La misma app tiene dos caras según la cuenta:
 
 ENTRENAMIENTOS, MULTIMEDIA (grabar, directo y vídeos) y YO siguen igual para todos.
 
+**Resultados, nivel y clasificación.** Tras cada partida, cualquier jugador pone el resultado (qué pareja ganó, a 3 sets). La otra pareja lo recibe en Mensajes y cualquiera de los dos lo confirma o dice que no es correcto; si nadie responde en 24 horas, se confirma solo. Al confirmarse: los ganadores suben +0,01 de nivel y +1 punto en la clasificación de la liga de su nivel; los perdedores bajan −0,01 y no puntúan. Ligas: menos de 2,5 · 2,5–3 · 3–3,5 · 3,5–4 · 4–4,5 · más de 4,5. Desde el MASTER se editan ligas, reglas, puntos y resultados.
+
 **Puesta en marcha (una vez):**
 1. En Supabase › SQL Editor ejecuta `supabase/club.sql` (crea todo y unos datos de ejemplo: 4 pistas, tarifas, bonos y cuotas).
 2. **Regístrate tú primero** (en la app o en el panel): la primera cuenta es la administradora.

@@ -1016,5 +1016,348 @@ grant execute on function public.apuntar_jugador(uuid, uuid, text, text) to auth
 grant execute on function public.enviar_mensaje(text, text, uuid, boolean) to authenticated;
 grant execute on function public.resumen_economico(date, date) to authenticated;
 
+
+-- =====================================================================
+-- RESULTADOS, NIVEL Y CLASIFICACIÓN POR LIGAS
+-- Cada partida puede llevar su resultado (qué pareja ganó, a 3 sets).
+-- Ganar: +nivel_victoria al nivel y +puntos_victoria en la liga de su nivel.
+-- Perder: −nivel_derrota al nivel y puntos_derrota (0) en su liga.
+-- =====================================================================
+
+alter table public.clubs add column if not exists nivel_victoria  numeric(4,2) not null default 0.01;
+alter table public.clubs add column if not exists nivel_derrota   numeric(4,2) not null default 0.01;
+alter table public.clubs add column if not exists puntos_victoria int not null default 1;
+alter table public.clubs add column if not exists puntos_derrota  int not null default 0;
+
+create table if not exists public.ligas (
+  id         uuid primary key default gen_random_uuid(),
+  club_id    uuid not null references public.clubs(id) on delete cascade,
+  nombre     text not null,
+  nivel_min  numeric(3,2) not null default 0,
+  nivel_max  numeric(3,2),                      -- null = sin límite
+  orden      int not null default 0,
+  activa     boolean not null default true
+);
+
+create table if not exists public.resultados (
+  reserva_id      uuid primary key references public.reservas(id) on delete cascade,
+  club_id         uuid not null references public.clubs(id) on delete cascade,
+  pareja_a        uuid[] not null,
+  pareja_b        uuid[] not null,
+  ganador         text not null check (ganador in ('A', 'B')),
+  sets            text,
+  registrado_por  uuid references public.profiles(id) on delete set null,
+  creado          timestamptz not null default now(),
+  editado         timestamptz
+);
+
+-- Libro de puntos: una fila por jugador y partido (o ajuste del club)
+create table if not exists public.puntos (
+  id           bigint generated always as identity primary key,
+  club_id      uuid not null references public.clubs(id) on delete cascade,
+  user_id      uuid not null references public.profiles(id) on delete cascade,
+  liga_id      uuid references public.ligas(id) on delete set null,
+  reserva_id   uuid references public.reservas(id) on delete cascade,
+  tipo         text not null default 'partido' check (tipo in ('partido', 'ajuste')),
+  resultado    text check (resultado in ('G', 'P')),
+  puntos       int not null default 0,
+  delta_nivel  numeric(4,2) not null default 0,
+  motivo       text,
+  creado       timestamptz not null default now(),
+  creado_por   uuid
+);
+create index if not exists puntos_liga_idx on public.puntos (liga_id, user_id);
+create index if not exists puntos_user_idx on public.puntos (user_id, creado desc);
+
+alter table public.ligas      enable row level security;
+alter table public.resultados enable row level security;
+alter table public.puntos     enable row level security;
+drop policy if exists "ver" on public.ligas;
+drop policy if exists "club" on public.ligas;
+drop policy if exists "ver" on public.resultados;
+drop policy if exists "ver" on public.puntos;
+create policy "ver" on public.ligas for select to authenticated using (club_id = public.mi_club());
+create policy "club" on public.ligas for all to authenticated using (public.es_admin(club_id)) with check (public.es_admin(club_id));
+create policy "ver" on public.resultados for select to authenticated using (club_id = public.mi_club());
+create policy "ver" on public.puntos for select to authenticated using (club_id = public.mi_club());
+grant select on public.ligas, public.resultados, public.puntos to authenticated;
+grant insert, update, delete on public.ligas to authenticated;
+grant update (nivel_victoria, nivel_derrota, puntos_victoria, puntos_derrota) on public.clubs to authenticated;
+
+-- Ligas de ejemplo (una vez por club)
+insert into public.ligas (club_id, nombre, nivel_min, nivel_max, orden)
+select c.id, l.nombre, l.mn, l.mx, l.o
+from public.clubs c
+cross join (values ('Menos de 2,5', 0::numeric, 2.5::numeric, 0), ('De 2,5 a 3', 2.5, 3.0, 1), ('De 3 a 3,5', 3.0, 3.5, 2),
+                   ('De 3,5 a 4', 3.5, 4.0, 3), ('De 4 a 4,5', 4.0, 4.5, 4), ('Más de 4,5', 4.5, null, 5)) as l(nombre, mn, mx, o)
+where not exists (select 1 from public.ligas x where x.club_id = c.id);
+
+create or replace function public.liga_de(c uuid, n numeric) returns uuid
+language sql stable security definer set search_path = public as $$
+  select id from public.ligas
+  where club_id = c and activa and n >= nivel_min and (nivel_max is null or n < nivel_max)
+  order by orden, nivel_min desc limit 1
+$$;
+
+-- Deshace los efectos de un resultado (nivel y puntos)
+create or replace function public._revertir_resultado(p_reserva uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare x record;
+begin
+  for x in select user_id, delta_nivel from public.puntos where reserva_id = p_reserva and tipo = 'partido' loop
+    if x.delta_nivel <> 0 then
+      update public.profiles set nivel = greatest(0, least(7, nivel - x.delta_nivel)) where id = x.user_id;
+      insert into public.niveles_historial (user_id, nivel, motivo)
+        select x.user_id, nivel, 'Resultado corregido' from public.profiles where id = x.user_id;
+    end if;
+  end loop;
+  delete from public.puntos where reserva_id = p_reserva and tipo = 'partido';
+end $$;
+
+-- Aplica nivel y puntos de un resultado
+create or replace function public._aplicar_resultado(p_reserva uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare
+  res public.resultados; cl public.clubs; r public.reservas;
+  u uuid; gana boolean; n0 numeric; n1 numeric; fecha text;
+begin
+  select * into res from public.resultados where reserva_id = p_reserva;
+  if not found then return; end if;
+  select * into r from public.reservas where id = p_reserva;
+  select * into cl from public.clubs where id = res.club_id;
+  fecha := to_char(r.inicio at time zone cl.zona, 'DD/MM');
+  foreach u in array (res.pareja_a || res.pareja_b) loop
+    gana := (u = any(res.pareja_a)) = (res.ganador = 'A');
+    select nivel into n0 from public.profiles where id = u;
+    n1 := greatest(0, least(7, n0 + case when gana then cl.nivel_victoria else -cl.nivel_derrota end));
+    update public.profiles set nivel = n1 where id = u;
+    if n1 <> n0 then
+      insert into public.niveles_historial (user_id, nivel, motivo)
+      values (u, n1, case when gana then 'Victoria ' else 'Derrota ' end || fecha);
+    end if;
+    insert into public.puntos (club_id, user_id, liga_id, reserva_id, tipo, resultado, puntos, delta_nivel, motivo, creado_por)
+    values (res.club_id, u, public.liga_de(res.club_id, n0), p_reserva, 'partido', case when gana then 'G' else 'P' end,
+            case when gana then cl.puntos_victoria else cl.puntos_derrota end, n1 - n0,
+            case when gana then 'Victoria ' else 'Derrota ' end || fecha, res.registrado_por);
+  end loop;
+end $$;
+
+alter table public.resultados add column if not exists estado text not null default 'confirmado';
+alter table public.resultados add column if not exists confirmado_por uuid references public.profiles(id) on delete set null;
+alter table public.resultados add column if not exists confirmado timestamptz;
+do $$ begin
+  alter table public.resultados add constraint resultados_estado_chk check (estado in ('pendiente', 'confirmado'));
+exception when duplicate_object then null; end $$;
+
+-- Mensaje interno de la app (para avisos de resultados)
+create or replace function public._avisar(c uuid, de uuid, para uuid, asunto text, texto text)
+returns void language sql security definer set search_path = public as $$
+  insert into public.mensajes (club_id, de, de_nombre, para, asunto, texto)
+  select c, de, coalesce((select nombre from public.profiles where id = de), 'Padel Grabber'), para, asunto, texto
+$$;
+
+create or replace function public._texto_resultado(p_reserva uuid) returns text
+language sql stable security definer set search_path = public as $$
+  select 'Partida del ' || to_char(r.inicio at time zone cl.zona, 'DD/MM "a las" HH24:MI') || ': ganaron ' ||
+         (select string_agg(p.nombre, ' y ') from public.profiles p where p.id = any(case when res.ganador = 'A' then res.pareja_a else res.pareja_b end)) ||
+         ' a ' ||
+         (select string_agg(p.nombre, ' y ') from public.profiles p where p.id = any(case when res.ganador = 'A' then res.pareja_b else res.pareja_a end)) ||
+         coalesce(' (' || res.sets || ')', '') || '.'
+  from public.resultados res join public.reservas r on r.id = res.reserva_id join public.clubs cl on cl.id = r.club_id
+  where res.reserva_id = p_reserva
+$$;
+
+-- Apuntar el resultado. Un jugador lo deja pendiente y avisa a los rivales; el club lo deja confirmado (o lo corrige).
+create or replace function public.registrar_resultado(p_reserva uuid, p_pareja_a uuid[], p_pareja_b uuid[],
+                                                      p_ganador text, p_sets text default null)
+returns void language plpgsql security definer set search_path = public as $$
+declare
+  r public.reservas; staff boolean; titulares uuid[]; u uuid; yo uuid := auth.uid(); rivales uuid[]; old public.resultados;
+begin
+  select * into r from public.reservas where id = p_reserva;
+  if not found then raise exception 'No existe esa partida'; end if;
+  staff := public.es_staff(r.club_id);
+  select array_agg(distinct user_id) into titulares from public.reserva_jugadores where reserva_id = p_reserva and invitado is null;
+  titulares := coalesce(titulares, '{}');
+  if not staff and not (yo = any(titulares)) then raise exception 'Solo los jugadores de la partida pueden poner el resultado'; end if;
+  if r.estado <> 'confirmada' or r.tipo = 'bloqueo' then raise exception 'Esa reserva no admite resultado'; end if;
+  if r.inicio > now() then raise exception 'La partida todavía no ha empezado'; end if;
+  if p_ganador not in ('A', 'B') then raise exception 'Indica qué pareja ganó'; end if;
+  p_pareja_a := array(select distinct x from unnest(coalesce(p_pareja_a, '{}')) x where x is not null);
+  p_pareja_b := array(select distinct x from unnest(coalesce(p_pareja_b, '{}')) x where x is not null);
+  if cardinality(p_pareja_a) = 0 or cardinality(p_pareja_b) = 0 or cardinality(p_pareja_a) > 2 or cardinality(p_pareja_b) > 2 then
+    raise exception 'Cada pareja debe tener 1 o 2 jugadores con cuenta';
+  end if;
+  if p_pareja_a && p_pareja_b then raise exception 'Un jugador no puede estar en las dos parejas'; end if;
+  foreach u in array (p_pareja_a || p_pareja_b) loop
+    if not (u = any(titulares)) then raise exception 'Hay un jugador que no está apuntado a esta partida'; end if;
+  end loop;
+  if not staff and not (yo = any(p_pareja_a || p_pareja_b)) then raise exception 'Tienes que estar en una de las dos parejas'; end if;
+
+  select * into old from public.resultados where reserva_id = p_reserva;
+  if found then
+    if not staff then
+      raise exception '%', case when old.estado = 'pendiente' then 'Ya hay un resultado esperando a que lo confirme la otra pareja'
+                                else 'Esta partida ya tiene resultado. Si está mal, pide al club que lo corrija' end;
+    end if;
+    perform public._revertir_resultado(p_reserva);
+    update public.resultados set pareja_a = p_pareja_a, pareja_b = p_pareja_b, ganador = p_ganador,
+      sets = nullif(trim(p_sets), ''), editado = now(), estado = 'confirmado', confirmado_por = yo, confirmado = now()
+    where reserva_id = p_reserva;
+    perform public._aplicar_resultado(p_reserva);
+    return;
+  end if;
+
+  insert into public.resultados (reserva_id, club_id, pareja_a, pareja_b, ganador, sets, registrado_por, estado, confirmado_por, confirmado)
+  values (p_reserva, r.club_id, p_pareja_a, p_pareja_b, p_ganador, nullif(trim(p_sets), ''), yo,
+          case when staff and not (yo = any(p_pareja_a || p_pareja_b)) then 'confirmado' else 'pendiente' end,
+          case when staff and not (yo = any(p_pareja_a || p_pareja_b)) then yo end,
+          case when staff and not (yo = any(p_pareja_a || p_pareja_b)) then now() end);
+  if (select estado from public.resultados where reserva_id = p_reserva) = 'confirmado' then
+    perform public._aplicar_resultado(p_reserva);
+  else
+    rivales := case when yo = any(p_pareja_a) then p_pareja_b else p_pareja_a end;
+    foreach u in array rivales loop
+      perform public._avisar(r.club_id, yo, u, 'Confirma el resultado',
+        public._texto_resultado(p_reserva) || ' Entra en Mis partidas › Partidos anteriores para confirmarlo o decir que no es correcto. Si no respondes en 24 horas, se confirma solo.');
+    end loop;
+  end if;
+end $$;
+
+-- La otra pareja (o el club) confirma el resultado
+create or replace function public.confirmar_resultado(p_reserva uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare res public.resultados; yo uuid := auth.uid(); rivales uuid[];
+begin
+  select * into res from public.resultados where reserva_id = p_reserva;
+  if not found then raise exception 'Esa partida no tiene resultado'; end if;
+  if res.estado = 'confirmado' then raise exception 'Ese resultado ya está confirmado'; end if;
+  rivales := case when res.registrado_por = any(res.pareja_a) then res.pareja_b else res.pareja_a end;
+  if not public.es_staff(res.club_id) and not (yo = any(rivales)) then
+    raise exception 'Lo tiene que confirmar un jugador de la otra pareja';
+  end if;
+  update public.resultados set estado = 'confirmado', confirmado_por = yo, confirmado = now() where reserva_id = p_reserva;
+  perform public._aplicar_resultado(p_reserva);
+  if res.registrado_por is not null and res.registrado_por <> yo then
+    perform public._avisar(res.club_id, yo, res.registrado_por, 'Resultado confirmado', public._texto_resultado(p_reserva) || ' Ya cuenta para el nivel y la clasificación.');
+  end if;
+end $$;
+
+-- La otra pareja dice que no es correcto: se borra y se avisa a quien lo puso
+create or replace function public.rechazar_resultado(p_reserva uuid, p_motivo text default null)
+returns void language plpgsql security definer set search_path = public as $$
+declare res public.resultados; yo uuid := auth.uid(); rivales uuid[]; txt text;
+begin
+  select * into res from public.resultados where reserva_id = p_reserva;
+  if not found then raise exception 'Esa partida no tiene resultado'; end if;
+  if res.estado = 'confirmado' then raise exception 'Ese resultado ya está confirmado. Si está mal, pide al club que lo corrija'; end if;
+  rivales := case when res.registrado_por = any(res.pareja_a) then res.pareja_b else res.pareja_a end;
+  if not public.es_staff(res.club_id) and not (yo = any(rivales)) then raise exception 'Solo la otra pareja puede rechazarlo'; end if;
+  txt := public._texto_resultado(p_reserva);
+  delete from public.resultados where reserva_id = p_reserva;
+  if res.registrado_por is not null then
+    perform public._avisar(res.club_id, yo, res.registrado_por, 'Resultado no aceptado',
+      txt || ' La otra pareja dice que no es correcto' || coalesce(': ' || nullif(trim(p_motivo), ''), '') || '. Ponedlo de nuevo bien o hablad con el club.');
+  end if;
+end $$;
+
+-- Confirma solos los resultados que llevan más de 24 horas pendientes
+create or replace function public.autoconfirmar_resultados()
+returns int language plpgsql security definer set search_path = public as $$
+declare x record; n int := 0;
+begin
+  for x in select reserva_id from public.resultados where estado = 'pendiente' and creado < now() - interval '24 hours' for update skip locked loop
+    update public.resultados set estado = 'confirmado', confirmado = now() where reserva_id = x.reserva_id;
+    perform public._aplicar_resultado(x.reserva_id);
+    n := n + 1;
+  end loop;
+  return n;
+end $$;
+
+-- Si Supabase tiene pg_cron, lo revisa cada 30 minutos (si no, se hace al consultar la clasificación)
+do $$ begin
+  create extension if not exists pg_cron;
+  perform cron.schedule('padelgrabber-autoconfirmar', '*/30 * * * *', 'select public.autoconfirmar_resultados()');
+exception when others then null; end $$;
+
+create or replace function public.anular_resultado(p_reserva uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare c uuid;
+begin
+  select club_id into c from public.reservas where id = p_reserva;
+  if not public.es_staff(c) then raise exception 'Solo el club puede anular un resultado'; end if;
+  perform public._revertir_resultado(p_reserva);
+  delete from public.resultados where reserva_id = p_reserva;
+end $$;
+
+-- Ajuste manual de puntos del club (positivo o negativo)
+create or replace function public.ajustar_puntos(p_user uuid, p_liga uuid, p_puntos int, p_motivo text default null)
+returns void language plpgsql security definer set search_path = public as $$
+declare c uuid;
+begin
+  select club_id into c from public.profiles where id = p_user;
+  if not public.es_staff(c) then raise exception 'Solo el club puede ajustar puntos'; end if;
+  insert into public.puntos (club_id, user_id, liga_id, tipo, puntos, motivo, creado_por)
+  values (c, p_user, coalesce(p_liga, public.liga_de(c, (select nivel from public.profiles where id = p_user))),
+          'ajuste', p_puntos, coalesce(nullif(trim(p_motivo), ''), 'Ajuste del club'), auth.uid());
+end $$;
+
+-- Editar o borrar cualquier fila de puntos
+create or replace function public.editar_puntos(p_id bigint, p_puntos int, p_liga uuid default null, p_motivo text default null)
+returns void language plpgsql security definer set search_path = public as $$
+declare c uuid;
+begin
+  select club_id into c from public.puntos where id = p_id;
+  if not public.es_staff(c) then raise exception 'Solo el club puede editar puntos'; end if;
+  update public.puntos set puntos = p_puntos, liga_id = coalesce(p_liga, liga_id),
+    motivo = coalesce(nullif(trim(p_motivo), ''), motivo) where id = p_id;
+end $$;
+
+create or replace function public.borrar_puntos(p_id bigint)
+returns void language plpgsql security definer set search_path = public as $$
+declare c uuid;
+begin
+  select club_id into c from public.puntos where id = p_id;
+  if not public.es_staff(c) then raise exception 'Solo el club puede borrar puntos'; end if;
+  delete from public.puntos where id = p_id;
+end $$;
+
+-- Clasificación de una liga: puntos, jugados, ganados y perdidos
+drop function if exists public.clasificacion(uuid);
+create or replace function public.clasificacion(p_liga uuid)
+returns table (posicion bigint, user_id uuid, nombre text, nivel numeric, puntos bigint, jugados bigint, ganados bigint, perdidos bigint)
+language plpgsql security definer set search_path = public as $$
+begin
+  perform public.autoconfirmar_resultados();
+  return query
+  with t as (
+    select p.user_id, sum(p.puntos)::bigint as puntos,
+           count(*) filter (where p.tipo = 'partido')::bigint as jugados,
+           count(*) filter (where p.resultado = 'G')::bigint as ganados,
+           count(*) filter (where p.resultado = 'P')::bigint as perdidos
+    from public.puntos p
+    where p.liga_id = p_liga and p.club_id = public.mi_club()
+    group by p.user_id
+  )
+  select rank() over (order by t.puntos desc, t.ganados desc, t.perdidos asc), t.user_id, pr.nombre, pr.nivel,
+         t.puntos, t.jugados, t.ganados, t.perdidos
+  from t join public.profiles pr on pr.id = t.user_id
+  order by 1, pr.nombre;
+end $$;
+
+grant execute on function public.liga_de(uuid, numeric) to authenticated;
+grant execute on function public.registrar_resultado(uuid, uuid[], uuid[], text, text) to authenticated;
+grant execute on function public.anular_resultado(uuid) to authenticated;
+grant execute on function public.ajustar_puntos(uuid, uuid, int, text) to authenticated;
+grant execute on function public.editar_puntos(bigint, int, uuid, text) to authenticated;
+grant execute on function public.borrar_puntos(bigint) to authenticated;
+grant execute on function public.clasificacion(uuid) to authenticated;
+grant execute on function public.confirmar_resultado(uuid) to authenticated;
+grant execute on function public.rechazar_resultado(uuid, text) to authenticated;
+grant execute on function public.autoconfirmar_resultados() to authenticated;
+revoke execute on function public._avisar(uuid, uuid, uuid, text, text) from public, anon, authenticated;
+revoke execute on function public._aplicar_resultado(uuid) from public, anon, authenticated;
+revoke execute on function public._revertir_resultado(uuid) from public, anon, authenticated;
+
 -- Que la API vea al momento las funciones nuevas
 notify pgrst, 'reload schema';
