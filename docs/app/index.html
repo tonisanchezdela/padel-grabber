@@ -85,7 +85,7 @@
   var APK = 'https://github.com/tonisanchezdela/padel-grabber/releases/latest/download/PadelGrabber.apk';
   var uid = null, me = null, club = null, view = 'menu', creating = false, selDay = null, afterLogin = 'partidas', guiaSel = null;
   var ICONS = {"partidas": "<svg viewBox=\"0 0 24 24\" width=\"34\" height=\"34\"><path d=\"M9.5,2.5a6.5,6.5 0 1,1 0,13a6.5,6.5 0 1,1 0,-13z\" fill=\"none\" stroke=\"#C6FF00\" stroke-width=\"2\"/><path d=\"M14.5,13.5L20.5,19.5\" fill=\"none\" stroke=\"#C6FF00\" stroke-width=\"3\" stroke-linecap=\"round\"/><path d=\"M8,7.5a1,1 0 1,1 0,2a1,1 0 1,1 0,-2z\" fill=\"#C6FF00\"/><path d=\"M11,7.5a1,1 0 1,1 0,2a1,1 0 1,1 0,-2z\" fill=\"#C6FF00\"/><path d=\"M9.5,10.5a1,1 0 1,1 0,2a1,1 0 1,1 0,-2z\" fill=\"#C6FF00\"/><path d=\"M19.5,2a2.5,2.5 0 1,1 0,5a2.5,2.5 0 1,1 0,-5z\" fill=\"#C6FF00\"/></svg>", "entrenos": "<svg viewBox=\"0 0 24 24\" width=\"34\" height=\"34\"><path d=\"M12,5.5a7.5,7.5 0 1,1 0,15a7.5,7.5 0 1,1 0,-15z\" fill=\"none\" stroke=\"#C6FF00\" stroke-width=\"2\"/><path d=\"M9.5,1.5h5v2.2h-5z\" fill=\"#C6FF00\"/><path d=\"M12,13L12,9\" fill=\"none\" stroke=\"#C6FF00\" stroke-width=\"2\" stroke-linecap=\"round\"/><path d=\"M18.2,6.2L19.6,4.8\" fill=\"none\" stroke=\"#C6FF00\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg>", "multimedia": "<svg viewBox=\"0 0 24 24\" width=\"34\" height=\"34\"><path d=\"M3,5.5h18v13h-18z\" fill=\"none\" stroke=\"#C6FF00\" stroke-width=\"2\" stroke-linejoin=\"round\"/><path d=\"M10,9l5.5,3l-5.5,3z\" fill=\"#C6FF00\"/><path d=\"M6,20.5h12v1.5h-12z\" fill=\"#C6FF00\"/></svg>", "yo": "<svg viewBox=\"0 0 24 24\" width=\"34\" height=\"34\"><path d=\"M12,3.5a4.2,4.2 0 1,1 0,8.4a4.2,4.2 0 1,1 0,-8.4z\" fill=\"none\" stroke=\"#C6FF00\" stroke-width=\"2\"/><path d=\"M4,21c0,-4.5 3.6,-7 8,-7s8,2.5 8,7\" fill=\"none\" stroke=\"#C6FF00\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg>"};
-  var RES = 'id,pista_id,inicio,fin,tipo,estado,precio,plazas,nivel_min,nivel_max,nivel_creador,creada_por,notas,pistas(nombre),monitores(nombre),reserva_jugadores(id,user_id,invitado)';
+  var RES = 'id,pista_id,inicio,fin,tipo,estado,precio,plazas,nivel_min,nivel_max,nivel_creador,creada_por,notas,pistas(nombre),monitores(nombre),maquinas(nombre),con_analisis,reserva_jugadores(id,user_id,invitado)';
 
   // ------------------------------------------------------------ utilidades
   function esc(s) { var d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
@@ -125,12 +125,120 @@
   function names(id) { return val(id).split(',').map(function (x) { return x.trim(); }).filter(Boolean); }
 
   // ------------------------------------------------------------ navegación
+  var SUBS = { multimedia: ['Multimedia', ['Grabar tus partidos con marcador y cortinillas Padel Grabber', 'Detección automática de puntos, saques y autopausa',
+      'Videoarbitraje levantando el brazo 3 segundos', 'Directo por el wifi del club y cámaras extra', 'Repeticiones de los puntos más largos y resumen del partido',
+      'Subir y descargar tus vídeos en la plataforma']],
+    entrenamientos: ['Entrenamientos', ['Análisis de tus golpes en directo con la cámara', 'Análisis de vídeos de la galería',
+      'Nota y medidas de cada golpe: codo, hombro, rodillas, giro…', 'Guía de biomecánica de cada golpe', 'Tu progreso por golpe y por sesión']] };
+  function fdate(d) { return d ? new Date(d + 'T12:00:00').toLocaleDateString('es-ES') : ''; }
+  // Módulo por suscripción: muestra el contenido si está activa; si no, cómo suscribirse
+  function gated(mod, view, build) {
+    if (!me) return Promise.resolve(paywall(mod, null, view));
+    return rpc('mi_suscripcion', { p_modulo: mod }).then(function (h) {
+      if (h) { var r = build(); return Promise.resolve(r).then(function () {
+        app.insertAdjacentHTML('afterbegin', '<p class="muted" style="margin:0">✓ Suscripción activa hasta el ' + fdate(h) + ' · <a href="#" id="renew">renovar</a></p>');
+        $('renew').onclick = function (e) { e.preventDefault(); subscribe(mod, view); };
+      }); }
+      paywall(mod, true, view);
+    });
+  }
+  function precioMod(mod) { return Number(mod === 'multimedia' ? club.precio_multimedia : club.precio_entrenamientos) || 4.99; }
+  function paywall(mod, logged, view) {
+    var S = SUBS[mod];
+    app.innerHTML = '<h1>' + S[0] + '</h1><p class="lime" style="font-weight:800">Módulo por suscripción</p><div class="card"><b>Con la suscripción tienes:</b><ul class="bul">' +
+      S[1].map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></div>' +
+      (logged ? '<p>' + eur(precioMod(mod)) + ' al mes. Se renueva cuando tú quieras; no hay cargos automáticos.</p>' +
+        '<button class="btn prim block" id="sub1">Suscribirme 1 mes con mi saldo (' + eur(precioMod(mod)) + ')</button>' +
+        '<button class="btn block" id="sub2">Pagar con tarjeta</button><p class="demo">El pago con tarjeta es de ejemplo: aún no hay pasarela. Para recargar tu saldo, paga en recepción.</p>'
+        : '<p>Entra con tu cuenta del club para suscribirte.</p><button class="btn prim block" id="sublog">Entrar o crear cuenta</button>') +
+      (mod === 'multimedia' ? '<p class="muted">Grabar y emitir se hace con la app Android; aquí ves tus vídeos subidos.</p>' : '<p class="muted">El análisis con cámara se hace con la app Android; aquí tienes la guía.</p>');
+    if (mod === 'entrenamientos') { app.insertAdjacentHTML('beforeend', CONTRATAR_CARD.replace('class="card"', 'class="card" style="margin-top:18px"')); $('ctr').onclick = function () { go('contratar'); }; }
+    if ($('sublog')) $('sublog').onclick = function () { afterLogin = view; go('login'); };
+    if ($('sub1')) $('sub1').onclick = function () { subscribe(mod, view); };
+    if ($('sub2')) $('sub2').onclick = function () { demoPago('Suscripción ' + S[0] + ' · 1 mes', precioMod(mod)); };
+  }
+  function subscribe(mod, view) {
+    if (!confirm('Se cobrarán ' + eur(precioMod(mod)) + ' de tu monedero por un mes de ' + SUBS[mod][0] + '.')) return;
+    rpc('suscribirse', { p_modulo: mod, p_pago: 'monedero' }).then(function (h) { toast(SUBS[mod][0] + ' activo hasta el ' + fdate(h)); go(view); }).catch(fail);
+  }
+
+  var CONTRATAR_CARD = '<div class="card"><b style="font-size:18px">🎾 Contratar un entrenamiento</b><p class="muted">Con un entrenador del club o con la máquina lanzabolas, con o sin análisis biomecánico. No necesitas suscripción.</p>' +
+    '<button class="btn prim block" id="ctr">Contratar</button></div>';
+
+  // ------------------------------------------------------------ contratar entrenamiento (monitor o máquina)
+  var ct = { tipo: 'monitor', id: null, day: null };
+  function contratar() {
+    ct.day = ct.day || today();
+    var s0 = new Date(ct.day + 'T00:00:00'), e0 = new Date(addDays(ct.day, 1) + 'T00:00:00');
+    return Promise.all([
+      sb.from('monitores').select('id,nombre,precio').eq('activo', true).order('nombre').then(q),
+      sb.from('maquinas').select('id,nombre,precio').eq('activa', true).order('nombre').then(q),
+      sb.from('pistas').select('id,nombre,cubierta').eq('club_id', club.id).eq('activa', true).order('orden').then(q),
+      sb.from('reservas').select('pista_id,inicio,fin,monitor_id,maquina_id').eq('club_id', club.id).eq('estado', 'confirmada').lt('inicio', e0.toISOString()).gt('fin', s0.toISOString()).then(q)
+    ]).then(function (r) {
+      var mons = r[0], maqs = r[1], pistas = r[2], res = r[3];
+      var list = ct.tipo === 'monitor' ? mons : maqs;
+      if (!list.some(function (x) { return x.id === ct.id; })) ct.id = list.length ? list[0].id : null;
+      var sel = list.find(function (x) { return x.id === ct.id; });
+      var h = '<h1>Contratar un entrenamiento</h1><div class="scroll"><button class="chip' + (ct.tipo === 'monitor' ? ' prim' : '') + '" data-t="monitor">🧑‍🏫 Con entrenador</button>' +
+        '<button class="chip' + (ct.tipo === 'maquina' ? ' prim' : '') + '" data-t="maquina">🎾 Con máquina lanzabolas</button></div>';
+      if (!list.length) h += '<p class="muted">El club todavía no tiene ' + (ct.tipo === 'monitor' ? 'entrenadores' : 'máquinas') + ' disponibles.</p>';
+      else {
+        h += '<h2>' + (ct.tipo === 'monitor' ? 'Elige entrenador' : 'Elige máquina') + '</h2>' + list.map(function (x) {
+          return '<div class="card" data-id="' + x.id + '" style="cursor:pointer;' + (x.id === ct.id ? 'border-color:var(--lime)' : '') + '"><b>' + (x.id === ct.id ? '✓ ' : '') + esc(x.nombre) + '</b> <span class="muted">· ' + eur(x.precio) + ' + la pista</span></div>';
+        }).join('');
+        h += '<h2>Día</h2><div class="scroll">';
+        for (var i = 0; i < 14; i++) { var d = addDays(today(), i); h += '<button class="chip' + (d === ct.day ? ' prim' : '') + '" data-day="' + d + '">' + (i === 0 ? 'Hoy' : i === 1 ? 'Mañana' : fshort(d)) + '</button>'; }
+        h += '</div><h2>' + fday(ct.day + 'T12:00:00') + '</h2><p class="muted">Horas en las que la pista y ' + esc(sel.nombre) + ' están libres.</p>';
+        var any = false, now = Date.now(), dur = club.duracion_min;
+        pistas.forEach(function (p) {
+          var row = '';
+          slots(ct.day).forEach(function (st) {
+            var en = new Date(st.getTime() + dur * 60000);
+            if (st.getTime() < now) return;
+            var busy = res.some(function (b) { return new Date(b.inicio) < en && new Date(b.fin) > st && (b.pista_id === p.id || (ct.tipo === 'monitor' ? b.monitor_id === ct.id : b.maquina_id === ct.id)); });
+            if (!busy) { any = true; row += '<button class="chip prim" data-new="' + p.id + '" data-t0="' + st.toISOString() + '" data-n="' + esc(p.nombre) + '">' + fhour(st) + '</button>'; }
+          });
+          if (row) h += '<div class="card"><b>' + esc(p.nombre) + (p.cubierta ? ' · cubierta' : '') + '</b><div class="scroll" style="margin-top:8px">' + row + '</div></div>';
+        });
+        if (!any) h += '<p class="muted">No quedan huecos este día. Prueba otro.</p>';
+      }
+      h += '<p class="muted">Tus entrenamientos contratados aparecen en PARTIDAS › Mis partidas, con el código de la puerta.</p>';
+      app.innerHTML = h;
+      app.onclick = function (e) {
+        var b;
+        if ((b = e.target.closest('[data-t]'))) { ct.tipo = b.dataset.t; ct.id = null; go('contratar'); return; }
+        if ((b = e.target.closest('[data-id]'))) { ct.id = b.dataset.id; go('contratar'); return; }
+        if ((b = e.target.closest('[data-day]'))) { ct.day = b.dataset.day; go('contratar'); return; }
+        if ((b = e.target.closest('[data-new]'))) askContratar(b.dataset.new, b.dataset.n, b.dataset.t0, sel);
+      };
+    });
+  }
+  function askContratar(pista, nombre, iso, sel) {
+    rpc('precio_para', { p_pista: pista, p_inicio: iso }).then(function (pr) {
+      var pPista = Number((pr || {}).pista) || 0, pAn = Number(club.precio_analisis != null ? club.precio_analisis : 5), pRec = Number(sel.precio) || 0;
+      sheet('<h2>Contratar entrenamiento</h2><p><b>' + esc(sel.nombre) + '</b><br>' + esc(nombre) + ' · ' + fday(iso) + ' a las ' + fhour(iso) + '</p>' +
+        '<label class="opt"><input type="checkbox" id="can"> Con análisis biomecánico (+' + eur(pAn) + ')</label>' +
+        '<p class="muted" style="margin-top:0">Se graba y analiza cada golpe con la app: nota, medidas y qué corregir.</p>' +
+        seatPicker(4, true) + opt('pg', 'monedero', 'Pagar con mi monedero', true) + opt('pg', 'recepcion', 'Pagar en recepción', false) +
+        '<div class="card" id="ctot"></div><button class="btn prim block" id="cok">Contratar</button><button class="btn block" id="cx">Cancelar</button>');
+      bindSeat(true);
+      function tot() { var t = pPista + pRec + ($('can').checked ? pAn : 0); $('ctot').innerHTML = 'Pista ' + eur(pPista) + ' + ' + esc(sel.nombre) + ' ' + eur(pRec) + ($('can').checked ? ' + análisis ' + eur(pAn) : '') + '<br><b style="font-size:20px">Total ' + eur(t) + '</b>'; }
+      tot(); $('can').onchange = tot; $('cx').onclick = close;
+      $('cok').onclick = function () {
+        rpc('contratar_entrenamiento', { p_pista: pista, p_inicio: iso, p_monitor: ct.tipo === 'monitor' ? sel.id : null, p_maquina: ct.tipo === 'maquina' ? sel.id : null,
+          p_plazas: parseInt(radio('sp'), 10) || 1, p_invitados: names('spi'), p_pago: radio('pg'), p_analisis: $('can').checked })
+          .then(function () { close(); toast('¡Entrenamiento contratado! Lo tienes en Mis partidas'); go('contratar'); }).catch(fail);
+      };
+    }).catch(fail);
+  }
+
   var VIEWS = { menu: menu, partidas: home, abiertas: abiertas, reservar: reservar, mis: misPartidas, mensajes: mensajes, saldo: saldo, nivel: nivel, clasif: clasif,
-    noticias: noticias, login: login, entrenos: entrenos, guia: guia, multimedia: multimedia, yo: yo };
-  var PARENT = { partidas: 'menu', entrenos: 'menu', multimedia: 'menu', yo: 'menu', login: 'menu', guia: 'entrenos',
+    noticias: noticias, login: login, entrenos: entrenos, guia: guia, multimedia: multimedia, yo: yo, contratar: contratar };
+  var PARENT = { contratar: 'entrenos', partidas: 'menu', entrenos: 'menu', multimedia: 'menu', yo: 'menu', login: 'menu', guia: 'entrenos',
     abiertas: 'partidas', reservar: 'partidas', mis: 'partidas', mensajes: 'partidas', saldo: 'partidas', nivel: 'partidas', noticias: 'partidas', clasif: 'partidas' };
   var NAMES = { menu: 'Menú', partidas: 'Partidas', entrenos: 'Entrenamientos' };
-  var NEEDS_LOGIN = { partidas: 1, abiertas: 1, reservar: 1, mis: 1, mensajes: 1, saldo: 1, nivel: 1, noticias: 1, clasif: 1 };
+  var NEEDS_LOGIN = { partidas: 1, abiertas: 1, reservar: 1, mis: 1, mensajes: 1, saldo: 1, nivel: 1, noticias: 1, clasif: 1, contratar: 1 };
   function go(v) {
     if (!VIEWS[v]) v = 'menu';
     if (NEEDS_LOGIN[v] && !me) { afterLogin = v; v = 'login'; }
@@ -247,8 +355,8 @@
   function menu() {
     var name = me && me.nombre ? me.nombre.split(' ')[0] : '';
     var T = [['partidas', 'PARTIDAS', 'Reservas, partidas abiertas, saldo, bonos, mensajes y tu nivel'],
-      ['entrenos', 'ENTRENAMIENTOS', 'Biomecánica de tus golpes y guía de técnica'],
-      ['multimedia', 'MULTIMEDIA', 'Grabar y emitir partidos, tus vídeos, resúmenes, repeticiones y ajustes de grabación'],
+      ['entrenos', 'ENTRENAMIENTOS', 'Biomecánica de tus golpes y guía de técnica · con suscripción'],
+      ['multimedia', 'MULTIMEDIA', 'Grabar y emitir partidos, tus vídeos, resúmenes y repeticiones · con suscripción'],
       ['yo', 'YO', 'Tu perfil, tu cuenta del club y la app']];
     app.innerHTML = '<h1>' + (name ? 'Hola, ' + esc(name) : 'Menú principal') + '</h1><p class="muted">¿Qué quieres hacer?</p>' +
       T.map(function (t) {
@@ -264,18 +372,21 @@
   }
 
   // ------------------------------------------------------------ ENTRENAMIENTOS
-  function entrenos() {
-    app.innerHTML = '<h1>Entrenamientos</h1><p class="muted">Analiza la biomecánica de tus golpes con la cámara del móvil.</p>' +
+  function entrenos() { return gated('entrenamientos', 'entrenos', entrenosIn); }
+  function entrenosIn() {
+    app.innerHTML = '<h1>Entrenamientos</h1>' + CONTRATAR_CARD + '<p class="muted">Analiza la biomecánica de tus golpes con la cámara del móvil.</p>' +
       '<button class="btn prim block" data-app="Analizar golpes en directo">Analizar golpes en directo</button>' +
       '<button class="btn block" data-app="Analizar un vídeo de la galería">Analizar un vídeo de la galería</button>' +
       '<button class="btn block" id="gg">Guía de biomecánica del pádel</button>' +
       '<h2>Tu progreso</h2><p class="muted">Tu nota media por golpe y tus sesiones se guardan en el móvil, en la app.</p>';
     $('gg').onclick = function () { guiaSel = null; go('guia'); };
+    $('ctr').onclick = function () { go('contratar'); };
     app.onclick = function (e) { var b = e.target.closest('[data-app]'); if (b) appOnly(b.dataset.app); };
   }
 
   var guiaData = null;
-  function guia() {
+  function guia() { return gated('entrenamientos', 'guia', guiaIn); }
+  function guiaIn() {
     var load = guiaData ? Promise.resolve(guiaData) : fetch('guia.json', { cache: 'no-cache' }).then(function (r) { return r.json(); }).then(function (d) { guiaData = d; return d; });
     return load.then(function (d) {
       function secs(list) { return list.map(function (x) { return '<h2 class="lime">' + esc(x.title) + '</h2><ul class="bul">' + x.items.map(function (i) { return '<li>' + esc(i) + '</li>'; }).join('') + '</ul>'; }).join(''); }
@@ -299,7 +410,8 @@
   }
 
   // ------------------------------------------------------------ MULTIMEDIA
-  function multimedia() {
+  function multimedia() { return gated('multimedia', 'multimedia', multimediaIn); }
+  function multimediaIn() {
     return Promise.all([
       sb.from('partidos').select('*').order('fecha', { ascending: false }).limit(60).then(q).catch(function () { return []; }),
       sb.from('videos').select('*').order('creado', { ascending: false }).limit(400).then(q).catch(function () { return []; })
@@ -337,7 +449,20 @@
         '<label>Teléfono</label><input id="yt" type="tel" value="' + esc(p.telefono || '') + '">' +
         '<label>Juegas en el lado de…</label><select id="ys"><option value="derecha">Drive</option><option value="reves">Revés</option><option value="indiferente">Los dos</option></select>' +
         '<button class="btn prim block" id="ysave">Guardar mi perfil</button>' +
-        '<h2>Cuenta del club</h2><p>Has entrado como ' + esc(me.email || '') + '</p><button class="btn block" id="yniv">Mi nivel en el club</button><button class="btn block" id="yout">Cerrar sesión</button>' + yoMas();
+        '<h2>Cuenta del club</h2><p>Has entrado como ' + esc(me.email || '') + '</p><button class="btn block" id="yniv">Mi nivel en el club</button>' +
+        '<h2>Mis suscripciones</h2><div id="ysubs" class="muted">Cargando…</div><button class="btn block" id="yout">Cerrar sesión</button>' + yoMas();
+      Promise.all([rpc('mi_suscripcion', { p_modulo: 'multimedia' }), rpc('mi_suscripcion', { p_modulo: 'entrenamientos' })]).then(function (x) {
+        var box = $('ysubs'); if (!box) return;
+        box.className = '';
+        box.innerHTML = ['multimedia', 'entrenamientos'].map(function (m, i) {
+          return '<div class="card"><b>' + SUBS[m][0] + '</b><p class="' + (x[i] ? 'lime' : 'muted') + '">' + (x[i] ? 'Activa hasta el ' + fdate(x[i]) : 'Sin suscripción') + ' · ' + eur(precioMod(m)) + '/mes</p>' +
+            '<button class="chip prim" data-sub="' + m + '">' + (x[i] ? 'Renovar 1 mes' : 'Suscribirme') + '</button><button class="chip" data-subcard="' + m + '">Con tarjeta</button></div>';
+        }).join('');
+        box.onclick = function (e) {
+          var b = e.target.closest('[data-sub]'); if (b) { subscribe(b.dataset.sub, 'yo'); return; }
+          b = e.target.closest('[data-subcard]'); if (b) demoPago('Suscripción ' + SUBS[b.dataset.subcard][0] + ' · 1 mes', precioMod(b.dataset.subcard));
+        };
+      }).catch(function () {});
       $('ys').value = p.lado || 'indiferente';
       $('ysave').onclick = function () {
         sb.from('profiles').update({ nombre: val('yn').trim() || p.nombre, telefono: val('yt').trim() || null, lado: val('ys') }).eq('id', uid).then(q)
@@ -371,7 +496,7 @@
     var each = Number(r.precio) / plazas, op = P[r.creada_por];
     var nc = r.nivel_creador != null ? r.nivel_creador : (op ? op.nivel : null);
     var h = '<div class="card"><b style="font-size:18px">' + fday(r.inicio) + ' · ' + fhour(r.inicio) + '</b>' +
-      '<p class="muted">' + esc(r.pistas ? r.pistas.nombre : 'Pista') + ' · ' + (abierta ? 'partida abierta · ' + eur(each) + ' por plaza' : r.tipo === 'entrenamiento' ? '<b class="lime">entrenamiento con ' + esc(r.monitores ? r.monitores.nombre : 'monitor') + '</b>' : 'reserva privada') +
+      '<p class="muted">' + esc(r.pistas ? r.pistas.nombre : 'Pista') + ' · ' + (abierta ? 'partida abierta · ' + eur(each) + ' por plaza' : r.tipo === 'entrenamiento' ? '<b class="lime">entrenamiento con ' + esc(r.maquinas ? r.maquinas.nombre : r.monitores ? r.monitores.nombre : 'monitor') + (r.con_analisis ? ' · con análisis biomecánico' : '') + '</b>' : 'reserva privada') +
       (r.estado === 'cancelada' ? ' · <span class="neg">cancelada</span>' : '') + '</p>';
     if (op && r.tipo !== 'entrenamiento') h += '<p><b>Abre: ' + esc(op.nombre) + (nc != null ? ' · nivel ' + niv(nc) : '') + '</b></p>';
     if (abierta && r.nivel_min != null) h += '<p class="lime">Pueden apuntarse niveles ' + niv(r.nivel_min) + ' – ' + niv(r.nivel_max) + '</p>';

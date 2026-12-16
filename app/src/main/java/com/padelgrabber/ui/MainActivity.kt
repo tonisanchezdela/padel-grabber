@@ -21,6 +21,8 @@ import com.padelgrabber.camera.CameraModeActivity
 import com.padelgrabber.club.ClubActivity
 import com.padelgrabber.club.ClubApi
 import com.padelgrabber.club.ClubSection
+import com.padelgrabber.club.Suscripciones
+import com.padelgrabber.club.bg
 import com.padelgrabber.match.Match
 import com.padelgrabber.match.MatchStore
 import com.padelgrabber.overlay.OverlayRenderer
@@ -63,8 +65,8 @@ class MainActivity : ComponentActivity() {
 
     private val tabs = listOf(
         Tab("PARTIDAS", R.drawable.ic_tab_partidas, "Reservas, partidas abiertas, saldo, bonos, mensajes y tu nivel"),
-        Tab("ENTRENAMIENTOS", R.drawable.ic_tab_entrenos, "Biomecánica de tus golpes y guía de técnica"),
-        Tab("MULTIMEDIA", R.drawable.ic_tab_multimedia, "Grabar y emitir partidos, tus vídeos, resúmenes, repeticiones y ajustes de grabación"),
+        Tab("ENTRENAMIENTOS", R.drawable.ic_tab_entrenos, "Biomecánica de tus golpes y guía de técnica · con suscripción"),
+        Tab("MULTIMEDIA", R.drawable.ic_tab_multimedia, "Grabar y emitir partidos, tus vídeos, resúmenes y repeticiones · con suscripción"),
         Tab("YO", R.drawable.ic_tab_yo, "Tu perfil, tu cuenta del club y la app")
     )
 
@@ -152,11 +154,37 @@ class MainActivity : ComponentActivity() {
         val v = when (i) {
             HOME -> home()
             0 -> partidas()
-            1 -> entrenamientos()
-            2 -> multimedia()
+            1 -> gated(1, Suscripciones.ENTRENAMIENTOS) { entrenamientos() }
+            2 -> gated(2, Suscripciones.MULTIMEDIA) { multimedia() }
             else -> yo()
         }
         content.addView(v, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    // ------------------------------------------------------------------ SUSCRIPCIONES
+
+    /** ENTRENAMIENTOS y MULTIMEDIA solo se abren con suscripción activa (la última fecha conocida vale sin conexión). */
+    private fun gated(tab: Int, modulo: String, build: () -> View): View {
+        if (Suscripciones.active(this, modulo)) {
+            // comprobar en segundo plano por si la han cancelado o renovado
+            bg({ Suscripciones.refresh(this, modulo) }, {}) { info ->
+                if (current == tab && info.loggedIn && !Suscripciones.active(this, modulo)) showTab(tab)
+            }
+            return build()
+        }
+        val wait = page { title(Suscripciones.nombre(modulo)); label("Comprobando tu suscripción…", 15f, Ui.LIME) }
+        fun put(v: View) {
+            if (current != tab) return
+            content.removeAllViews()
+            content.addView(v, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+        bg({ Suscripciones.refresh(this, modulo) }, { err ->
+            put(Suscripciones.paywall(this, modulo, null, err, { showTab(tab) }, { showTab(tab) }))
+        }) { info ->
+            if (Suscripciones.active(this, modulo)) showTab(tab)
+            else put(Suscripciones.paywall(this, modulo, info, null, { showTab(tab) }, { showTab(tab) }))
+        }
+        return wait
     }
 
     // ------------------------------------------------------------------ MENÚ GENERAL
@@ -225,7 +253,11 @@ class MainActivity : ComponentActivity() {
 
     // ------------------------------------------------------------------ ENTRENAMIENTOS
 
-    private fun entrenamientos(): View = page { TrainingSection.fill(this@MainActivity, this) }
+    private fun entrenamientos(): View = page {
+        title("Entrenamientos")
+        Suscripciones.contratarCard(this@MainActivity, this)
+        TrainingSection.fill(this@MainActivity, this, showTitle = false)
+    }
 
     // ------------------------------------------------------------------ MULTIMEDIA
 
@@ -397,8 +429,12 @@ class MainActivity : ComponentActivity() {
         if (ClubApi.loggedIn) {
             label("Has entrado como ${ClubApi.email ?: ""}", 15f, Ui.WHITE)
             button("Mi nivel en el club") { ClubActivity.open(ctx, ClubActivity.NIVEL) }
+            title("Mis suscripciones", 18f)
+            Suscripciones.estado(this@MainActivity, this, Suscripciones.MULTIMEDIA) { showTab(3) }
+            Suscripciones.estado(this@MainActivity, this, Suscripciones.ENTRENAMIENTOS) { showTab(3) }
             button("Cerrar sesión") {
                 ClubApi.signOut()
+                Suscripciones.clear(ctx)
                 Ui.toast(ctx, "Sesión cerrada")
                 showTab(3)
             }

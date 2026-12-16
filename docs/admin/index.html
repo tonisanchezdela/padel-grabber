@@ -95,7 +95,7 @@
   var app = document.getElementById('app');
   var me = null, club = null, tab = 'inicio';
   var TABS = [
-    ['inicio', 'Inicio'], ['reservas', 'Planificación'], ['partidas', 'Partidas'], ['clasif', 'Clasificación'], ['entrenos', 'Entrenamientos'], ['domotica', 'Domótica'], ['abiertas', 'Partidas abiertas'],
+    ['inicio', 'Inicio'], ['reservas', 'Planificación'], ['partidas', 'Partidas'], ['clasif', 'Clasificación'], ['entrenos', 'Entrenamientos'], ['suscripciones', 'Suscripciones'], ['domotica', 'Domótica'], ['abiertas', 'Partidas abiertas'],
     ['socios', 'Clientes'], ['economia', 'Economía'], ['pagos', 'Pagos (ejemplo)'], ['mensajes', 'Mensajería'],
     ['correos', 'Correos'], ['multimedia', 'Multimedia'], ['noticias', 'Noticias'], ['promos', 'Promociones'],
     ['catalogo', 'Pistas y precios'], ['club', 'Club']
@@ -146,7 +146,7 @@
   }
   var RES_SEL = '*, pistas(nombre), reserva_jugadores(id,user_id,invitado,importe,pagado_con)';
   function openBooking(id) {
-    Promise.all([sb.from('reservas').select(RES_SEL).eq('id', id).single().then(q), loadPistas(), loadPlayers(), monitores ? null : loadMonitores()])
+    Promise.all([sb.from('reservas').select(RES_SEL).eq('id', id).single().then(q), loadPistas(), loadPlayers(), monitores ? null : loadMonitores(), maquinas ? null : loadMaquinas()])
       .then(function (r) { showBooking(r[0], r[1]); }).catch(fail);
   }
 
@@ -203,9 +203,9 @@
 
   function go(t) {
     tab = t; drawNav();
-    app.onclick = null;
+    app.onclick = null; app.onchange = null;
     app.innerHTML = '<p class="muted">Cargando…</p>';
-    var f = { inicio: inicio, reservas: reservas, partidas: partidas, clasif: clasif, entrenos: entrenos, domotica: domotica, abiertas: abiertas, socios: socios, economia: economia,
+    var f = { inicio: inicio, reservas: reservas, partidas: partidas, clasif: clasif, entrenos: entrenos, suscripciones: suscripciones, domotica: domotica, abiertas: abiertas, socios: socios, economia: economia,
       mensajes: mensajes, correos: correos, multimedia: multimedia, noticias: noticias, promos: promos, catalogo: catalogo,
       pagos: pagos, club: clubData, ficha: function () { return ficha(fichaId); } }[t];
     Promise.resolve().then(f).catch(function (e) {
@@ -237,13 +237,23 @@
   function loadMonitores() {
     return sb.from('monitores').select('*').eq('club_id', club.id).order('nombre').then(q).then(function (m) { monitores = m; return m; });
   }
+  var maquinas = null;
+  function loadMaquinas() {
+    return sb.from('maquinas').select('*').eq('club_id', club.id).order('nombre').then(q).then(function (m) { maquinas = m; return m; });
+  }
   function monitorName(id) { var m = (monitores || []).find(function (x) { return x.id === id; }); return m ? m.nombre : 'monitor'; }
+  function maquinaName(id) { var m = (maquinas || []).find(function (x) { return x.id === id; }); return m ? m.nombre : 'máquina'; }
+  function entrenoWho(b) { return b.maquina_id ? maquinaName(b.maquina_id) : monitorName(b.monitor_id); }
   function monitorOptions(sel) {
     return (monitores || []).filter(function (m) { return m.activo || m.id === sel; }).map(function (m) { return '<option value="' + m.id + '"' + (m.id === sel ? ' selected' : '') + '>' + esc(m.nombre) + '</option>'; }).join('');
   }
+  function recursoOptions() {
+    return '<optgroup label="Monitores">' + (monitores || []).filter(function (m) { return m.activo; }).map(function (m) { return '<option value="mon:' + m.id + '">' + esc(m.nombre) + '</option>'; }).join('') + '</optgroup>' +
+      '<optgroup label="Máquinas lanzabolas">' + (maquinas || []).filter(function (m) { return m.activa; }).map(function (m) { return '<option value="maq:' + m.id + '">' + esc(m.nombre) + '</option>'; }).join('') + '</optgroup>';
+  }
   function slotWho(b) {
     if (b.tipo === 'bloqueo') return b.notas || 'Bloqueo';
-    if (b.tipo === 'entrenamiento') return 'Entreno · ' + monitorName(b.monitor_id);
+    if (b.tipo === 'entrenamiento') return 'Entreno · ' + entrenoWho(b);
     return playerName(b.creada_por);
   }
   function playerOptions(sel) {
@@ -258,7 +268,7 @@
       sb.from('pistas').select('*').eq('club_id', club.id).eq('activa', true).order('orden').then(q),
       sb.from('reservas').select('*, reserva_jugadores(id,user_id,invitado,importe,pagado_con)').eq('club_id', club.id).eq('estado', 'confirmada')
         .lt('inicio', end.toISOString()).gt('fin', start.toISOString()).then(q),
-      loadPlayers(), loadMonitores()
+      loadPlayers(), loadMonitores(), loadMaquinas()
     ]).then(function (r) {
       var pistas = r[0], res = r[1];
       var dur = club.duracion_min, slots = [];
@@ -302,12 +312,12 @@
   function shiftDay(d, n) { var x = new Date(d + 'T12:00:00'); x.setDate(x.getDate() + n); return x.toISOString().slice(0, 10); }
 
   function newBooking(pista, inicio, pistas) {
-    if (!monitores) return loadMonitores().then(function () { newBooking(pista, inicio, pistas); }).catch(fail);
+    if (!monitores || !maquinas) return Promise.all([loadMonitores(), loadMaquinas()]).then(function () { newBooking(pista, inicio, pistas); }).catch(fail);
     var p = pistas.find(function (x) { return x.id === pista; });
     modal('<h2>' + esc(p.nombre) + ' · ' + fdt(inicio) + '</h2>' +
       '<label>Tipo</label><select id="bt"><option value="privada">Reserva privada para un socio</option><option value="abierta">Partida abierta (la crea un socio)</option><option value="entrenamiento">Entrenamiento con un monitor</option><option value="bloqueo">Bloquear la pista (torneo, mantenimiento…)</option></select>' +
-      '<div id="bent" style="display:none"><label>Monitor</label>' + ((monitores || []).some(function (m) { return m.activo; }) ? '<select id="bm" style="width:100%">' + monitorOptions() + '</select>' :
-        '<p class="neg">Primero añade un monitor en la pestaña Entrenamientos.</p>') +
+      '<div id="bent" style="display:none"><label>Con</label>' + (((monitores || []).some(function (m) { return m.activo; }) || (maquinas || []).some(function (m) { return m.activa; })) ? '<select id="bm" style="width:100%">' + recursoOptions() + '</select>' :
+        '<p class="neg">Primero añade un monitor o una máquina en la pestaña Entrenamientos.</p>') +
       '<div class="row"><div><label>Alumnos (plazas)</label><input id="bmp" type="number" min="1" max="8" value="4" style="width:90px"></div>' +
       '<div><label>Precio por alumno (€)</label><input id="bmpr" type="number" step="0.5" min="0" value="0" style="width:110px"></div>' +
       '<div><label>Repetir (semanas)</label><input id="bms" type="number" min="1" max="52" value="1" style="width:90px"></div></div>' +
@@ -327,7 +337,8 @@
       var tipo = val('bt');
       if (tipo === 'entrenamiento') {
         if (!$id('bm')) return toast('Primero añade un monitor', true);
-        rpc('crear_entrenamiento', { p_pista: pista, p_inicio: inicio, p_monitor: val('bm'), p_plazas: parseInt(val('bmp'), 10) || 4,
+        var rc = val('bm').split(':');
+        rpc('crear_entrenamiento', { p_pista: pista, p_inicio: inicio, p_monitor: rc[0] === 'mon' ? rc[1] : null, p_maquina: rc[0] === 'maq' ? rc[1] : null, p_plazas: parseInt(val('bmp'), 10) || 4,
           p_precio_alumno: parseFloat(val('bmpr')) || 0, p_notas: val('bn') || null, p_semanas: parseInt(val('bms'), 10) || 1 }).then(function (r) {
           closeModal();
           toast(r.creados + ' entrenamiento' + (r.creados === 1 ? '' : 's') + ' creado' + (r.creados === 1 ? '' : 's') + (r.ocupadas && r.ocupadas.length ? ' · ocupado: ' + r.ocupadas.join(', ') : ''), r.ocupadas && r.ocupadas.length && !r.creados);
@@ -390,7 +401,8 @@
     var html = '<h2>' + esc(p ? p.nombre : 'Pista') + ' · ' + fdt(b.inicio) + '</h2>' +
       '<p><span class="pill">' + esc(b.tipo) + '</span> ' + (activa ? '' : '<span class="pill red">CANCELADA</span> ') + 'Precio pista: ' + eur(b.precio) + '</p>' +
       (b.notas ? '<p class="muted">Notas: ' + esc(b.notas) + '</p>' : '');
-    if (b.tipo === 'entrenamiento') html += '<p style="color:#fff"><b>Entrenamiento con ' + esc(monitorName(b.monitor_id)) + '</b> · ' + eur(b.plazas ? b.precio / b.plazas : 0) + ' por alumno</p>';
+    if (b.tipo === 'entrenamiento') html += '<p style="color:#fff"><b>Entrenamiento con ' + esc(entrenoWho(b)) + '</b>' + (b.con_analisis ? ' · <span class="pill lime">con análisis biomecánico</span>' : '') +
+      ' · ' + (b.notas === 'Contratado por el jugador' || /^Contratado/.test(b.notas || '') ? 'contratado por ' + esc(playerName(b.creada_por)) + ' · ' + eur(b.precio) : eur(b.plazas ? b.precio / b.plazas : 0) + ' por alumno') + '</p>';
     if (b.tipo !== 'bloqueo') {
       if (b.tipo !== 'entrenamiento') html += '<p class="muted">Abre: ' + esc(playerName(b.creada_por)) + (b.nivel_creador != null ? ' · nivel ' + b.nivel_creador : '') +
         (b.nivel_min != null ? ' · pueden apuntarse ' + b.nivel_min + '–' + b.nivel_max : '') + '</p>';
@@ -881,11 +893,11 @@
       sb.from('mensajes').select('*').eq('club_id', club.id).is('para', null).eq('a_todos', false).gte('creado', week).order('creado', { ascending: false }).then(q),
       loadPlayers(true), loadPistas(),
       sb.from('resultados').select('reserva_id').eq('club_id', club.id).eq('estado', 'pendiente').then(q).catch(function () { return []; }),
-      loadMonitores().catch(function () { return []; })
+      loadMonitores().catch(function () { return []; }), loadMaquinas().catch(function () { return []; })
     ]).then(function (r) {
       var res = r[0] || {}, hoy = r[1], open = r[2].filter(function (b) { return b.reserva_jugadores.length < b.plazas; }), msgs = r[3];
       var nuevos = players.filter(function (p) { return p.creado && p.creado >= week; });
-      var ICON = { reservas: ['📅', 'Pistas del día'], partidas: ['🎾', 'Histórico completo'], clasif: ['🏆', 'Ligas, puntos y resultados'], entrenos: ['🧑‍🏫', 'Clases con monitor'], domotica: ['💡', 'Luces, cámaras, puerta y monitor'], abiertas: ['🙋', 'Con plazas libres'], socios: ['👥', 'Fichas y datos'],
+      var ICON = { reservas: ['📅', 'Pistas del día'], partidas: ['🎾', 'Histórico completo'], clasif: ['🏆', 'Ligas, puntos y resultados'], entrenos: ['🧑‍🏫', 'Monitores, máquinas y clases'], suscripciones: ['⭐', 'Multimedia y Entrenamientos'], domotica: ['💡', 'Luces, cámaras, puerta y monitor'], abiertas: ['🙋', 'Con plazas libres'], socios: ['👥', 'Fichas y datos'],
         economia: ['💶', 'Caja y resumen'], pagos: ['💳', 'Cobros (ejemplo)'], mensajes: ['✉️', 'A uno o a todos'], correos: ['📧', 'Listas de correo'],
         multimedia: ['🎬', 'Vídeos del club'], noticias: ['📰', 'Para los jugadores'], promos: ['🏷️', 'Ofertas y códigos'], catalogo: ['⚙️', 'Tarifas, bonos, cuotas'], club: ['🏟️', 'Horario y normas'] };
       var launch = '<div class="launch" id="launch">' + TABS.filter(function (t) { return t[0] !== 'inicio' && (isAdmin() || ['catalogo', 'club'].indexOf(t[0]) < 0); }).map(function (t) {
@@ -924,10 +936,10 @@
     var qy = sb.from('reservas').select(RES_SEL).eq('club_id', club.id).gte('inicio', s.toISOString()).lt('inicio', e.toISOString()).order('inicio', { ascending: false }).limit(1000);
     if (pf.tipo) qy = qy.eq('tipo', pf.tipo);
     if (pf.estado) qy = qy.eq('estado', pf.estado);
-    return Promise.all([qy.then(q), loadPlayers(), loadPistas(), monitores ? null : loadMonitores(),
+    return Promise.all([qy.then(q), loadPlayers(), loadPistas(), monitores ? null : loadMonitores(), maquinas ? null : loadMaquinas(),
       sb.from('resultados').select('reserva_id,ganador,estado,pareja_a,pareja_b,sets').eq('club_id', club.id).then(q).catch(function () { return []; })]).then(function (r) {
       var list = r[0], RS = {};
-      r[4].forEach(function (x) { RS[x.reserva_id] = x; });
+      r[5].forEach(function (x) { RS[x.reserva_id] = x; });
       function resTxt(b) {
         var x = RS[b.id]; if (!x) return new Date(b.inicio) < Date.now() && b.tipo !== 'bloqueo' && b.estado === 'confirmada' ? '<span class="muted">sin resultado</span>' : '';
         var w = x.ganador === 'A' ? x.pareja_a : x.pareja_b;
@@ -949,7 +961,7 @@
         document.getElementById('pn').textContent = l.length + ' partidas · ' + eur(l.filter(function (b) { return b.estado === 'confirmada'; }).reduce(function (a, b) { return a + Number(b.precio); }, 0)) + ' en pistas';
         document.getElementById('pt').innerHTML = l.map(function (b) {
           return '<tr class="click" data-r="' + b.id + '"><td>' + fdt(b.inicio) + '</td><td>' + esc(b.pistas ? b.pistas.nombre : '') + '</td><td>' + esc(b.tipo) + '</td><td>' +
-            esc(b.tipo === 'bloqueo' ? (b.notas || '') : b.tipo === 'entrenamiento' ? 'Monitor: ' + monitorName(b.monitor_id) : playerName(b.creada_por)) + '</td><td>' + (b.tipo === 'bloqueo' ? '' : '<span class="pill">' + b.reserva_jugadores.length + '/' + b.plazas + '</span> ' + esc(who(b).join(', '))) +
+            esc(b.tipo === 'bloqueo' ? (b.notas || '') : b.tipo === 'entrenamiento' ? 'Con ' + entrenoWho(b) : playerName(b.creada_por)) + '</td><td>' + (b.tipo === 'bloqueo' ? '' : '<span class="pill">' + b.reserva_jugadores.length + '/' + b.plazas + '</span> ' + esc(who(b).join(', '))) +
             '</td><td>' + eur(b.precio) + '</td><td>' + (b.estado === 'confirmada' ? (new Date(b.inicio) > Date.now() ? '<span class="pill lime">próxima</span>' : 'jugada') : '<span class="pill red">cancelada</span>') + '</td><td>' + resTxt(b) + '</td></tr>';
         }).join('');
       }
@@ -1071,29 +1083,35 @@
   function entrenos() {
     var from = new Date(); from.setHours(0, 0, 0, 0);
     return Promise.all([
-      loadMonitores(), loadPistas(), loadPlayers(),
+      loadMonitores(), loadPistas(), loadPlayers(), loadMaquinas(),
+      sb.from('clubs').select('precio_analisis').eq('id', club.id).single().then(q),
       sb.from('reservas').select(RES_SEL).eq('club_id', club.id).eq('tipo', 'entrenamiento').eq('estado', 'confirmada').gte('inicio', from.toISOString()).order('inicio').limit(300).then(q)
     ]).then(function (r) {
-      var mons = r[0], pistas = r[1].filter(function (p) { return p.activa; }), list = r[3];
+      var mons = r[0], pistas = r[1].filter(function (p) { return p.activa; }), maqs = r[3], pa = r[4].precio_analisis, list = r[5];
       var html = '<h2>Entrenamientos</h2><div class="grid2"><div class="card"><h3 style="margin-top:0">Crear entrenamiento</h3>' +
-        (mons.some(function (m) { return m.activo; }) ? '<div class="row"><div><label>Pista</label><select id="ep">' + pistas.map(function (p) { return '<option value="' + p.id + '">' + esc(p.nombre) + '</option>'; }).join('') + '</select></div>' +
+        ((mons.some(function (m) { return m.activo; }) || maqs.some(function (m) { return m.activa; })) ? '<div class="row"><div><label>Pista</label><select id="ep">' + pistas.map(function (p) { return '<option value="' + p.id + '">' + esc(p.nombre) + '</option>'; }).join('') + '</select></div>' +
           '<div><label>Día</label><input type="date" id="ed" value="' + today() + '"></div><div><label>Hora</label><select id="eh"></select></div></div>' +
-          '<div class="row"><div><label>Monitor</label><select id="em">' + monitorOptions() + '</select></div><div><label>Alumnos</label><input id="eal" type="number" min="1" max="8" value="4" style="width:80px"></div>' +
+          '<div class="row"><div><label>Con</label><select id="em">' + recursoOptions() + '</select></div><div><label>Alumnos</label><input id="eal" type="number" min="1" max="8" value="4" style="width:80px"></div>' +
           '<div><label>€ por alumno</label><input id="epr" type="number" step="0.5" min="0" value="0" style="width:100px"></div><div><label>Semanas</label><input id="esm" type="number" min="1" max="52" value="1" style="width:80px"></div></div>' +
           '<label>Notas</label><input id="en" placeholder="Escuela, nivel, grupo…" style="width:100%"><p><button class="btn lime" id="eok">Crear</button></p>' +
           '<p class="muted">«Semanas» repite el entrenamiento cada semana a la misma hora. Las fechas ya ocupadas se saltan y te las digo.</p>'
-          : '<p>Primero añade un monitor aquí al lado.</p>') + '</div>' +
-        '<div class="card"><h3 style="margin-top:0">Monitores</h3><table><tr><th>Nombre</th><th>Teléfono</th><th>Correo</th><th>Activo</th><th></th></tr>' + mons.map(function (m) {
-          return '<tr><td><input class="mn" value="' + esc(m.nombre) + '" style="width:140px"></td><td><input class="mt" value="' + esc(m.telefono || '') + '" style="width:110px"></td>' +
+          : '<p>Primero añade un monitor o una máquina aquí al lado.</p>') + '</div>' +
+        '<div class="card"><h3 style="margin-top:0">Monitores</h3><p class="muted">El precio es lo que paga un jugador que contrata un entrenamiento con ese monitor desde la app, además de la pista.</p><table><tr><th>Nombre</th><th>€ contratado</th><th>Teléfono</th><th>Correo</th><th>Activo</th><th></th></tr>' + mons.map(function (m) {
+          return '<tr><td><input class="mn" value="' + esc(m.nombre) + '" style="width:140px"></td><td><input class="mp" type="number" step="0.5" value="' + m.precio + '" style="width:70px"></td><td><input class="mt" value="' + esc(m.telefono || '') + '" style="width:110px"></td>' +
             '<td><input class="me" value="' + esc(m.email || '') + '" style="width:150px"></td><td><input class="ma" type="checkbox"' + (m.activo ? ' checked' : '') + ' style="width:auto"></td>' +
             '<td><button class="btn small" data-msave="' + m.id + '">Guardar</button></td></tr>';
-        }).join('') + '</table><div class="row" style="margin-top:8px"><input id="nmn" placeholder="Nombre del monitor" style="flex:1"><input id="nmt" placeholder="Teléfono" style="width:120px"><button class="btn" id="nmok">Añadir</button></div></div></div>';
+        }).join('') + '</table><div class="row" style="margin-top:8px"><input id="nmn" placeholder="Nombre del monitor" style="flex:1"><input id="nmt" placeholder="Teléfono" style="width:120px"><button class="btn" id="nmok">Añadir</button></div>' +
+        '<h3>Máquinas lanzabolas</h3><table><tr><th>Nombre</th><th>€ contratado</th><th>Activa</th><th></th></tr>' + maqs.map(function (m) {
+          return '<tr><td><input class="qn" value="' + esc(m.nombre) + '" style="width:160px"></td><td><input class="qp" type="number" step="0.5" value="' + m.precio + '" style="width:70px"></td>' +
+            '<td><input class="qa" type="checkbox"' + (m.activa ? ' checked' : '') + ' style="width:auto"></td><td><button class="btn small" data-qsave="' + m.id + '">Guardar</button></td></tr>';
+        }).join('') + '</table><div class="row" style="margin-top:8px"><input id="nqn" placeholder="Nombre de la máquina" style="flex:1"><button class="btn" id="nqok">Añadir máquina</button></div>' +
+        '<h3>Análisis biomecánico</h3><div class="row"><span>Suplemento al contratar con análisis:</span><input id="pan" type="number" step="0.5" value="' + pa + '" style="width:80px"> €<button class="btn small" id="panok">Guardar</button></div></div></div>';
       var byMon = {};
       list.forEach(function (b) { (byMon[b.monitor_id] = byMon[b.monitor_id] || []).push(b); });
-      html += '<div class="card" style="overflow-x:auto"><h3 style="margin-top:0">Próximos entrenamientos (' + list.length + ')</h3>' + (list.length ? '<table><tr><th>Fecha</th><th>Pista</th><th>Monitor</th><th>Alumnos</th><th>€/alumno</th><th>Notas</th></tr>' + list.map(function (b) {
+      html += '<div class="card" style="overflow-x:auto"><h3 style="margin-top:0">Próximos entrenamientos (' + list.length + ')</h3>' + (list.length ? '<table><tr><th>Fecha</th><th>Pista</th><th>Con</th><th>Alumnos</th><th>Precio</th><th>Notas</th></tr>' + list.map(function (b) {
         var al = b.reserva_jugadores.map(function (j) { return j.invitado || playerName(j.user_id); });
-        return '<tr class="click" data-r="' + b.id + '"><td>' + fdt(b.inicio) + '</td><td>' + esc(b.pistas ? b.pistas.nombre : '') + '</td><td><b>' + esc(monitorName(b.monitor_id)) + '</b></td><td><span class="pill' + (al.length >= b.plazas ? ' lime' : '') + '">' +
-          al.length + '/' + b.plazas + '</span> ' + esc(al.join(', ')) + '</td><td>' + eur(b.plazas ? b.precio / b.plazas : 0) + '</td><td class="muted">' + esc(b.notas || '') + '</td></tr>';
+        return '<tr class="click" data-r="' + b.id + '"><td>' + fdt(b.inicio) + '</td><td>' + esc(b.pistas ? b.pistas.nombre : '') + '</td><td><b>' + esc(entrenoWho(b)) + '</b>' + (b.con_analisis ? ' <span class="pill lime">análisis</span>' : '') + '</td><td><span class="pill' + (al.length >= b.plazas ? ' lime' : '') + '">' +
+          al.length + '/' + b.plazas + '</span> ' + esc(al.join(', ')) + '</td><td>' + (/^Contratado/.test(b.notas || '') ? eur(b.precio) + ' total' : eur(b.plazas ? b.precio / b.plazas : 0) + '/alumno') + '</td><td class="muted">' + esc(b.notas || '') + '</td></tr>';
       }).join('') + '</table>' : '<p class="muted">No hay entrenamientos programados.</p>') + '</div>' +
         '<div class="card"><h3 style="margin-top:0">Horas por monitor (próximas)</h3>' + mons.filter(function (m) { return byMon[m.id]; }).map(function (m) {
           return '<p><b>' + esc(m.nombre) + '</b>: ' + byMon[m.id].length + ' entrenamientos · ' + (byMon[m.id].length * club.duracion_min / 60).toLocaleString('es-ES') + ' h</p>';
@@ -1102,11 +1120,19 @@
       function hours() { if ($id('eh')) $id('eh').innerHTML = slotsOf(val('ed')).map(function (s) { return '<option value="' + s.toISOString() + '">' + fhour(s) + '</option>'; }).join(''); }
       hours(); if ($id('ed')) $id('ed').onchange = hours;
       if ($id('eok')) $id('eok').onclick = function () {
-        rpc('crear_entrenamiento', { p_pista: val('ep'), p_inicio: val('eh'), p_monitor: val('em'), p_plazas: parseInt(val('eal'), 10) || 4, p_precio_alumno: parseFloat(val('epr')) || 0,
+        var rc = val('em').split(':');
+        rpc('crear_entrenamiento', { p_pista: val('ep'), p_inicio: val('eh'), p_monitor: rc[0] === 'mon' ? rc[1] : null, p_maquina: rc[0] === 'maq' ? rc[1] : null, p_plazas: parseInt(val('eal'), 10) || 4, p_precio_alumno: parseFloat(val('epr')) || 0,
           p_notas: val('en') || null, p_semanas: parseInt(val('esm'), 10) || 1 }).then(function (x) {
           toast(x.creados + ' creado' + (x.creados === 1 ? '' : 's') + (x.ocupadas && x.ocupadas.length ? ' · ocupado: ' + x.ocupadas.join(', ') : ''), !x.creados);
           go('entrenos');
         }).catch(fail);
+      };
+      $id('nqok').onclick = function () {
+        if (!val('nqn').trim()) return toast('Escribe el nombre', true);
+        sb.from('maquinas').insert({ club_id: club.id, nombre: val('nqn').trim() }).then(q).then(function () { toast('Máquina añadida'); go('entrenos'); }).catch(fail);
+      };
+      $id('panok').onclick = function () {
+        sb.from('clubs').update({ precio_analisis: parseFloat(val('pan')) || 0 }).eq('id', club.id).then(q).then(function () { toast('Guardado'); }).catch(fail);
       };
       $id('nmok').onclick = function () {
         if (!val('nmn').trim()) return toast('Escribe el nombre', true);
@@ -1116,12 +1142,77 @@
         var t = e.target.closest('[data-msave]');
         if (t) {
           var tr = t.closest('tr');
-          sb.from('monitores').update({ nombre: tr.querySelector('.mn').value, telefono: tr.querySelector('.mt').value || null, email: tr.querySelector('.me').value || null, activo: tr.querySelector('.ma').checked })
+          sb.from('monitores').update({ nombre: tr.querySelector('.mn').value, precio: parseFloat(tr.querySelector('.mp').value) || 0, telefono: tr.querySelector('.mt').value || null, email: tr.querySelector('.me').value || null, activo: tr.querySelector('.ma').checked })
             .eq('id', t.dataset.msave).then(q).then(function () { toast('Guardado'); monitores = null; }).catch(fail);
+          return;
+        }
+        t = e.target.closest('[data-qsave]');
+        if (t) {
+          var tq = t.closest('tr');
+          sb.from('maquinas').update({ nombre: tq.querySelector('.qn').value, precio: parseFloat(tq.querySelector('.qp').value) || 0, activa: tq.querySelector('.qa').checked })
+            .eq('id', t.dataset.qsave).then(q).then(function () { toast('Guardado'); maquinas = null; }).catch(fail);
           return;
         }
         t = e.target.closest('[data-r]');
         if (t) showBooking(list.find(function (x) { return x.id === t.dataset.r; }), r[1]);
+      };
+    });
+  }
+
+  // ---------------------------------------------------------------- SUSCRIPCIONES
+  function suscripciones() {
+    return Promise.all([
+      sb.from('suscripciones').select('*').eq('club_id', club.id).order('creado', { ascending: false }).limit(1000).then(q),
+      sb.from('clubs').select('precio_multimedia,precio_entrenamientos').eq('id', club.id).single().then(q),
+      loadPlayers()
+    ]).then(function (r) {
+      var list = r[0], pr = r[1], t = today(), MOD = { multimedia: 'Multimedia', entrenamientos: 'Entrenamientos' };
+      var act = list.filter(function (x) { return x.hasta >= t && x.hasta >= x.desde; });
+      var cnt = function (m) { var u = {}; act.forEach(function (x) { if (x.modulo === m) u[x.user_id] = 1; }); return Object.keys(u).length; };
+      var mes = t.slice(0, 8) + '01', ing = list.filter(function (x) { return x.creado.slice(0, 10) >= mes; }).reduce(function (a, x) { return a + Number(x.importe); }, 0);
+      var html = '<h2>Suscripciones</h2><p class="muted">MULTIMEDIA y ENTRENAMIENTOS de la app son módulos por suscripción mensual. Sin suscripción, el jugador ve qué incluyen y cómo suscribirse; contratar un entrenamiento no la necesita.</p>' +
+        '<div class="kpis"><div class="card"><div class="muted">Multimedia activas</div><div class="big">' + cnt('multimedia') + '</div></div>' +
+        '<div class="card"><div class="muted">Entrenamientos activas</div><div class="big">' + cnt('entrenamientos') + '</div></div>' +
+        '<div class="card"><div class="muted">Ingresos este mes</div><div class="big pos">' + eur(ing) + '</div></div></div>' +
+        '<div class="grid2"><div class="card"><h3 style="margin-top:0">Precio al mes</h3>' +
+        '<div class="row"><label style="width:130px">Multimedia</label><input id="pmm" type="number" step="0.01" value="' + pr.precio_multimedia + '" style="width:100px"' + (isAdmin() ? '' : ' disabled') + '> €</div>' +
+        '<div class="row"><label style="width:130px">Entrenamientos</label><input id="pme" type="number" step="0.01" value="' + pr.precio_entrenamientos + '" style="width:100px"' + (isAdmin() ? '' : ' disabled') + '> €</div>' +
+        (isAdmin() ? '<p><button class="btn lime" id="psave">Guardar precios</button></p>' : '<p class="muted">Solo la administración cambia los precios.</p>') + '</div>' +
+        '<div class="card"><h3 style="margin-top:0">Dar de alta una suscripción</h3><select id="su" style="width:100%">' + playerOptions() + '</select>' +
+        '<div class="row" style="margin-top:6px"><select id="sm"><option value="multimedia">Multimedia</option><option value="entrenamientos">Entrenamientos</option></select>' +
+        '<input id="sn" type="number" min="1" max="24" value="1" style="width:70px"> meses<select id="sp"><option value="recepcion">Pagada en recepción</option><option value="monedero">Con su monedero</option><option value="gratis">Regalo (gratis)</option></select>' +
+        '<button class="btn lime" id="sok">Dar de alta</button></div><p class="muted">Si ya tiene una activa, se suma a continuación.</p></div></div>' +
+        '<div class="card" style="overflow-x:auto"><div class="row"><h3 style="margin:0">Suscripciones</h3><select id="sf" style="margin-left:auto"><option value="act">Activas</option><option value="all">Todas</option></select><button class="btn small" id="sx">Exportar a Excel</button></div>' +
+        '<table><thead><tr><th>Cliente</th><th>Módulo</th><th>Desde</th><th>Hasta</th><th>Importe</th><th>Pago</th><th></th></tr></thead><tbody id="stb"></tbody></table></div>';
+      app.innerHTML = html;
+      function rows() { return val('sf') === 'all' ? list : act; }
+      function draw() {
+        $id('stb').innerHTML = rows().map(function (x) {
+          var on = x.hasta >= t && x.hasta >= x.desde;
+          return '<tr><td><b>' + esc(playerName(x.user_id)) + '</b></td><td>' + MOD[x.modulo] + '</td><td>' + x.desde + '</td><td><input type="date" value="' + x.hasta + '" data-h="' + x.id + '"></td>' +
+            '<td>' + eur(x.importe) + '</td><td>' + esc(x.pagado_con) + '</td><td>' + (on ? '<span class="pill lime">activa</span> <button class="btn small red" data-c="' + x.id + '">Cancelar</button>' : '<span class="pill">terminada</span>') + '</td></tr>';
+        }).join('') || '<tr><td colspan="7" class="muted">No hay suscripciones.</td></tr>';
+      }
+      draw();
+      $id('sf').onchange = draw;
+      if ($id('psave')) $id('psave').onclick = function () {
+        sb.from('clubs').update({ precio_multimedia: parseFloat(val('pmm')) || 0, precio_entrenamientos: parseFloat(val('pme')) || 0 }).eq('id', club.id).then(q).then(function () { toast('Precios guardados'); }).catch(fail);
+      };
+      $id('sok').onclick = function () {
+        rpc('suscribirse', { p_modulo: val('sm'), p_pago: val('sp'), p_meses: parseInt(val('sn'), 10) || 1, p_user: val('su') }).then(function (h) { toast('Activa hasta el ' + h); go('suscripciones'); }).catch(fail);
+      };
+      $id('sx').onclick = function () {
+        csv('suscripciones', [['Cliente', 'Módulo', 'Desde', 'Hasta', 'Importe', 'Pago']].concat(rows().map(function (x) {
+          return [playerName(x.user_id), MOD[x.modulo], x.desde, x.hasta, String(x.importe).replace('.', ','), x.pagado_con]; })));
+      };
+      app.onchange = function (e) {
+        var i = e.target.closest('[data-h]'); if (!i) return;
+        rpc('editar_suscripcion', { p_id: parseInt(i.dataset.h, 10), p_hasta: i.value }).then(function () { toast('Fecha cambiada'); }).catch(fail);
+      };
+      app.onclick = function (e) {
+        var c = e.target.closest('[data-c]'); if (!c) return;
+        if (confirm('¿Cancelar esta suscripción desde hoy? No se devuelve el importe automáticamente.'))
+          rpc('editar_suscripcion', { p_id: parseInt(c.dataset.c, 10), p_hasta: addDays(t, -1) }).then(function () { toast('Cancelada'); go('suscripciones'); }).catch(fail);
       };
     });
   }

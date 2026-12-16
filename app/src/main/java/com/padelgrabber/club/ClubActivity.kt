@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.text.InputType
 import android.view.View
 import android.view.ViewGroup
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -50,6 +51,7 @@ class ClubActivity : ComponentActivity() {
         const val PROMOS = "promos"
         const val NIVEL = "nivel"
         const val CLASIFICACION = "clasificacion"
+        const val CONTRATAR = "contratar"
 
         fun open(ctx: Context, section: String) {
             ctx.startActivity(Intent(ctx, ClubActivity::class.java).putExtra(EXTRA_SECTION, section))
@@ -85,6 +87,7 @@ class ClubActivity : ComponentActivity() {
             PROMOS -> promos()
             NIVEL -> nivel()
             CLASIFICACION -> clasificacion()
+            CONTRATAR -> contratar()
             else -> finish()
         }
     }
@@ -192,7 +195,7 @@ class ClubActivity : ComponentActivity() {
 
     /** Campos de una reserva con sus plazas. */
     private val RES_FIELDS = "id,pista_id,inicio,fin,tipo,precio,plazas,nivel_min,nivel_max,nivel_creador,creada_por,notas," +
-        "pistas(nombre),monitores(nombre),reserva_jugadores(id,user_id,invitado)"
+        "pistas(nombre),monitores(nombre),maquinas(nombre),con_analisis,reserva_jugadores(id,user_id,invitado)"
 
     private fun reservar(day: LocalDate) {
         selectedDay = day
@@ -438,7 +441,8 @@ class ClubActivity : ComponentActivity() {
                 (if (abierta) "partida abierta · ${Fmt.euros(each)} por plaza"
                  else if (r.optString("tipo") == "entrenamiento") "entrenamiento" else "reserva privada"), 14f, Ui.GREY)
             if (r.optString("tipo") == "entrenamiento") {
-                text("Entrenamiento con ${r.optJSONObject("monitores")?.optString("nombre") ?: "tu monitor"}", 15f, Ui.LIME, bold = true)
+                text("Entrenamiento con ${r.optJSONObject("maquinas")?.optString("nombre") ?: r.optJSONObject("monitores")?.optString("nombre") ?: "tu monitor"}" +
+                    (if (r.optBoolean("con_analisis")) " · con análisis biomecánico" else ""), 15f, Ui.LIME, bold = true)
             } else if (opener != null) {
                 text("Abre: ${opener.optString("nombre")}" + (nivelCreador?.let { String.format(Fmt.ES, " · nivel %.2f", it) } ?: ""), 15f, Ui.WHITE, bold = true)
             }
@@ -723,6 +727,141 @@ class ClubActivity : ComponentActivity() {
                 }
                 label("Pon el resultado de tus partidos en «Mis partidas» › Partidos anteriores.", 13f, Ui.GREY)
             }
+        }
+    }
+
+    // ================================================================== CONTRATAR ENTRENAMIENTO
+
+    private var ctMaquina = false
+    private var ctId: String? = null
+    private var ctDay: LocalDate = LocalDate.now()
+
+    private class CtData(val me: Me, val list: List<JSONObject>, val pistas: List<JSONObject>, val res: List<JSONObject>, val precioAnalisis: Double)
+
+    private fun contratar() {
+        loading("Contratar un entrenamiento")
+        val day = ctDay
+        bg({
+            val me = loadMe()
+            val list = if (ctMaquina) objs(ClubApi.list("maquinas?select=id,nombre,precio&activa=eq.true&club_id=eq.${me.club.id}&order=nombre"))
+                       else objs(ClubApi.list("monitores?select=id,nombre,precio&activo=eq.true&club_id=eq.${me.club.id}&order=nombre"))
+            val pistas = objs(ClubApi.list("pistas?select=id,nombre,cubierta&activa=eq.true&club_id=eq.${me.club.id}&order=orden,nombre"))
+            val from = day.atStartOfDay(Fmt.zone).toOffsetDateTime().toString()
+            val to = day.plusDays(1).atStartOfDay(Fmt.zone).toOffsetDateTime().toString()
+            val res = objs(ClubApi.list("reservas?select=pista_id,inicio,fin,monitor_id,maquina_id&estado=eq.confirmada&club_id=eq.${me.club.id}" +
+                "&inicio=lt.${ClubApi.q(to)}&fin=gt.${ClubApi.q(from)}"))
+            val pa = ClubApi.first("clubs?select=precio_analisis&id=eq.${me.club.id}")?.optDouble("precio_analisis", 5.0) ?: 5.0
+            CtData(me, list, pistas, res, pa)
+        }, failScreen("Contratar un entrenamiento")) { d -> drawContratar(d) }
+    }
+
+    private fun drawContratar(d: CtData) {
+        if (d.list.none { it.optString("id") == ctId }) ctId = d.list.firstOrNull()?.optString("id")
+        val sel = d.list.firstOrNull { it.optString("id") == ctId }
+        val now = ZonedDateTime.now(Fmt.zone)
+        screen {
+            title("Contratar un entrenamiento")
+            label("Con un entrenador del club o con la máquina lanzabolas, con o sin análisis biomecánico.")
+            row {
+                chip("🧑‍🏫 Con entrenador", primary = !ctMaquina) { ctMaquina = false; ctId = null; contratar() }
+                chip("🎾 Con máquina", primary = ctMaquina) { ctMaquina = true; ctId = null; contratar() }
+            }
+            if (sel == null) {
+                label(if (ctMaquina) "El club todavía no tiene máquinas disponibles." else "El club todavía no tiene entrenadores disponibles.", 15f, Ui.WHITE)
+                return@screen
+            }
+            title(if (ctMaquina) "Elige máquina" else "Elige entrenador", 18f)
+            for (x in d.list) {
+                val v = card {
+                    text((if (x.optString("id") == ctId) "✓ " else "") + x.optString("nombre"), 16f, if (x.optString("id") == ctId) Ui.LIME else Ui.WHITE, bold = true)
+                    text("${Fmt.euros(x.optDouble("precio"))} + la pista", 13f, Ui.GREY)
+                }
+                v.setOnClickListener { ctId = x.optString("id"); contratar() }
+            }
+            title("Día", 18f)
+            val sc = HorizontalScrollView(context)
+            val days = LinearLayout(context)
+            days.orientation = LinearLayout.HORIZONTAL
+            sc.addView(days)
+            addView(sc, lp(8))
+            for (i in 0 until 14) {
+                val dd = LocalDate.now(Fmt.zone).plusDays(i.toLong())
+                days.chip(if (i == 0) "Hoy" else if (i == 1) "Mañana" else Fmt.dayShort(dd.atStartOfDay(Fmt.zone)), primary = dd == ctDay) { ctDay = dd; contratar() }
+            }
+            title(Fmt.day(ctDay.atStartOfDay(Fmt.zone)), 18f)
+            label("Horas en las que la pista y ${sel.optString("nombre")} están libres.")
+            var any = false
+            for (p in d.pistas) {
+                val free = ArrayList<ZonedDateTime>()
+                var t = ctDay.atTime(d.me.club.abre).atZone(Fmt.zone)
+                val close = ctDay.atTime(d.me.club.cierra).atZone(Fmt.zone)
+                while (!t.plusMinutes(d.me.club.duracion.toLong()).isAfter(close)) {
+                    val st = t
+                    val en = t.plusMinutes(d.me.club.duracion.toLong())
+                    val busy = d.res.any {
+                        Fmt.parse(it.getString("inicio")).isBefore(en) && Fmt.parse(it.getString("fin")).isAfter(st) &&
+                            (it.optString("pista_id") == p.optString("id") ||
+                                (if (ctMaquina) it.optString("maquina_id") else it.optString("monitor_id")) == ctId)
+                    }
+                    if (!busy && !st.isBefore(now)) free.add(st)
+                    t = en
+                }
+                if (free.isEmpty()) continue
+                any = true
+                card {
+                    text(p.optString("nombre") + if (p.optBoolean("cubierta")) " · cubierta" else "", 16f, Ui.WHITE, bold = true)
+                    val hs = HorizontalScrollView(context)
+                    val hrow = LinearLayout(context)
+                    hrow.orientation = LinearLayout.HORIZONTAL
+                    hs.addView(hrow)
+                    addView(hs)
+                    for (st in free) hrow.chip(Fmt.hour(st), primary = true) { askContratar(d, p, st, sel) }
+                }
+            }
+            if (!any) label("No quedan huecos este día. Prueba otro.", 15f, Ui.WHITE)
+            label("Tus entrenamientos contratados aparecen en Mis partidas, con el código de la puerta.", 13f, Ui.GREY)
+        }
+    }
+
+    private fun askContratar(d: CtData, pista: JSONObject, start: ZonedDateTime, sel: JSONObject) {
+        val iso = start.toOffsetDateTime().toString()
+        bg({ JSONObject(ClubApi.rpc("precio_para", JSONObject().put("p_pista", pista.getString("id")).put("p_inicio", iso))) }) { pr ->
+            val pPista = pr.optDouble("pista", 0.0)
+            val pRec = sel.optDouble("precio", 0.0)
+            val col = ClubDialogs.column(this)
+            val info = TextView(this)
+            info.text = "${sel.optString("nombre")}\n${pista.optString("nombre")} · ${Fmt.day(start)} a las ${Fmt.hour(start)}"
+            info.textSize = 16f
+            col.addView(info)
+            val an = CheckBox(this)
+            an.text = "Con análisis biomecánico (+${Fmt.euros(d.precioAnalisis)})"
+            an.textSize = 16f
+            col.addView(an)
+            val seats = seatPicker(col, 4, includesMe = true)
+            val pago = RadioGroup(this)
+            radio(pago, "Pagar con mi monedero", 41, checked = true)
+            radio(pago, "Pagar en recepción", 42)
+            col.addView(pago)
+            val total = TextView(this)
+            total.textSize = 17f
+            fun upd() { total.text = "Pista ${Fmt.euros(pPista)} + ${Fmt.euros(pRec)}" + (if (an.isChecked) " + análisis ${Fmt.euros(d.precioAnalisis)}" else "") +
+                "\nTotal ${Fmt.euros(pPista + pRec + if (an.isChecked) d.precioAnalisis else 0.0)}" }
+            upd()
+            an.setOnCheckedChangeListener { _, _ -> upd() }
+            col.addView(total)
+            AlertDialog.Builder(this).setTitle("Contratar entrenamiento").setView(ClubDialogs.scroll(this, col))
+                .setPositiveButton("Contratar") { _, _ ->
+                    val p = JSONObject().put("p_pista", pista.getString("id")).put("p_inicio", iso)
+                        .put("p_monitor", if (ctMaquina) JSONObject.NULL else sel.getString("id"))
+                        .put("p_maquina", if (ctMaquina) sel.getString("id") else JSONObject.NULL)
+                        .put("p_plazas", seats.count).put("p_invitados", seats.invitados())
+                        .put("p_pago", if (pago.checkedRadioButtonId == 42) "recepcion" else "monedero")
+                        .put("p_analisis", an.isChecked)
+                    bg({ ClubApi.rpc("contratar_entrenamiento", p) }) {
+                        Ui.toast(this, "¡Entrenamiento contratado! Lo tienes en Mis partidas")
+                        contratar()
+                    }
+                }.setNegativeButton("Cancelar", null).show()
         }
     }
 

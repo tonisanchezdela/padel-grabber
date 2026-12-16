@@ -1575,6 +1575,8 @@ begin
       select string_agg(coalesce(j.invitado, pr.nombre), ', ' order by j.id) into jug
       from public.reserva_jugadores j join public.profiles pr on pr.id = j.user_id where j.reserva_id = r.id;
       msg := case when r.tipo = 'bloqueo' then coalesce(nullif(r.notas, ''), cl.nombre)
+                  when r.tipo = 'entrenamiento' and r.maquina_id is not null then 'Entrenamiento con ' || coalesce((select q.nombre from public.maquinas q where q.id = r.maquina_id), 'la máquina lanzabolas') ||
+                       coalesce(': ' || jug, '') || '. ¡A por todas!'
                   when r.tipo = 'entrenamiento' then 'Entrenamiento con ' || coalesce((select m.nombre from public.monitores m where m.id = r.monitor_id), 'tu monitor') ||
                        coalesce(': ' || jug, '') || '. ¡A darlo todo!'
                   else replace(replace(cl.mensaje_bienvenida, '{club}', cl.nombre), '{jugadores}', coalesce(jug, '')) end;
@@ -1716,6 +1718,207 @@ begin
   return json_build_object('creados', ok, 'ocupadas', ocupadas);
 end $$;
 grant execute on function public.crear_entrenamiento(uuid, timestamptz, uuid, int, numeric, text, int) to authenticated;
+
+
+-- =====================================================================
+-- SUSCRIPCIONES A MÓDULOS DE LA APP (MULTIMEDIA y ENTRENAMIENTOS)
+-- Mensuales. El jugador paga con su monedero (o con tarjeta cuando haya
+-- pasarela); el club puede cobrarlas en recepción, regalarlas o cancelarlas.
+-- =====================================================================
+
+alter table public.clubs add column if not exists precio_multimedia numeric(8,2) not null default 4.99;
+alter table public.clubs add column if not exists precio_entrenamientos numeric(8,2) not null default 4.99;
+grant update (precio_multimedia, precio_entrenamientos) on public.clubs to authenticated;
+
+create table if not exists public.suscripciones (
+  id          bigint generated always as identity primary key,
+  club_id     uuid not null references public.clubs(id) on delete cascade,
+  user_id     uuid not null references public.profiles(id) on delete cascade,
+  modulo      text not null check (modulo in ('multimedia', 'entrenamientos')),
+  desde       date not null,
+  hasta       date not null,
+  importe     numeric(8,2) not null default 0,
+  pagado_con  text not null default 'monedero',
+  creado      timestamptz not null default now(),
+  creado_por  uuid
+);
+create index if not exists suscripciones_user_idx on public.suscripciones (user_id, modulo, hasta desc);
+alter table public.suscripciones enable row level security;
+drop policy if exists "ver" on public.suscripciones;
+create policy "ver" on public.suscripciones for select to authenticated using (user_id = auth.uid() or public.es_staff(club_id));
+grant select on public.suscripciones to authenticated;
+
+-- Hasta qué día tiene activo un módulo el jugador (null = sin suscripción)
+create or replace function public.mi_suscripcion(p_modulo text)
+returns date language sql stable security definer set search_path = public as $$
+  select max(hasta) from public.suscripciones
+  where user_id = auth.uid() and modulo = p_modulo and hasta >= current_date and hasta >= desde
+$$;
+
+-- Suscribirse (o renovar): se suma a lo que quede. El club puede hacerlo para otro, en recepción o gratis.
+create or replace function public.suscribirse(p_modulo text, p_pago text default 'monedero', p_meses int default 1, p_user uuid default null)
+returns date language plpgsql security definer set search_path = public as $$
+declare
+  yo uuid := auth.uid(); u uuid := coalesce(p_user, auth.uid()); c uuid; cl public.clubs;
+  ini date; fin date; precio numeric; n int := greatest(1, least(24, coalesce(p_meses, 1))); staff boolean;
+begin
+  if yo is null then raise exception 'Tienes que iniciar sesión'; end if;
+  if p_modulo not in ('multimedia', 'entrenamientos') then raise exception 'Módulo no válido'; end if;
+  select club_id into c from public.profiles where id = u;
+  select * into cl from public.clubs where id = c;
+  staff := public.es_staff(c);
+  if u <> yo and not staff then raise exception 'Solo el club puede suscribir a otra persona'; end if;
+  if p_pago in ('recepcion', 'gratis') and not staff then raise exception 'Paga con tu monedero o con tarjeta'; end if;
+  if p_pago not in ('monedero', 'recepcion', 'gratis') then raise exception 'Forma de pago no válida'; end if;
+  precio := case when p_pago = 'gratis' then 0 else n * case when p_modulo = 'multimedia' then cl.precio_multimedia else cl.precio_entrenamientos end end;
+  select greatest(current_date, coalesce(max(hasta) + 1, current_date)) into ini
+    from public.suscripciones where user_id = u and modulo = p_modulo and hasta >= current_date and hasta >= desde;
+  fin := (ini + make_interval(months => n))::date - 1;
+  if p_pago = 'monedero' and precio > 0 then
+    perform public._mover_saldo(u, c, -precio, 'suscripcion',
+      'Suscripción ' || p_modulo || ' hasta ' || to_char(fin, 'DD/MM/YYYY'), null, cl.permitir_saldo_negativo);
+  end if;
+  insert into public.suscripciones (club_id, user_id, modulo, desde, hasta, importe, pagado_con, creado_por)
+  values (c, u, p_modulo, ini, fin, precio, p_pago, yo);
+  return fin;
+end $$;
+
+-- El club cambia la fecha final de una suscripción o la cancela (hasta = ayer)
+create or replace function public.editar_suscripcion(p_id bigint, p_hasta date)
+returns void language plpgsql security definer set search_path = public as $$
+declare c uuid;
+begin
+  select club_id into c from public.suscripciones where id = p_id;
+  if not public.es_staff(c) then raise exception 'Solo el club puede cambiar suscripciones'; end if;
+  update public.suscripciones set hasta = p_hasta where id = p_id;
+end $$;
+
+grant execute on function public.mi_suscripcion(text) to authenticated;
+grant execute on function public.suscribirse(text, text, int, uuid) to authenticated;
+grant execute on function public.editar_suscripcion(bigint, date) to authenticated;
+
+
+-- =====================================================================
+-- CONTRATAR UN ENTRENAMIENTO (jugador): con monitor o con máquina lanzabolas
+-- Precio = turno de pista + precio del monitor o de la máquina.
+-- =====================================================================
+
+alter table public.monitores add column if not exists precio numeric(8,2) not null default 20;
+
+create table if not exists public.maquinas (
+  id       uuid primary key default gen_random_uuid(),
+  club_id  uuid not null references public.clubs(id) on delete cascade,
+  nombre   text not null,
+  precio   numeric(8,2) not null default 10,
+  activa   boolean not null default true,
+  notas    text,
+  creado   timestamptz not null default now()
+);
+alter table public.maquinas enable row level security;
+drop policy if exists "ver" on public.maquinas;
+drop policy if exists "club" on public.maquinas;
+create policy "ver" on public.maquinas for select to authenticated using (club_id = public.mi_club());
+create policy "club" on public.maquinas for all to authenticated using (public.es_staff(club_id)) with check (public.es_staff(club_id));
+grant select, insert, update, delete on public.maquinas to authenticated;
+insert into public.maquinas (club_id, nombre)
+select c.id, 'Máquina lanzabolas' from public.clubs c where not exists (select 1 from public.maquinas m where m.club_id = c.id);
+
+alter table public.reservas add column if not exists maquina_id uuid references public.maquinas(id) on delete set null;
+alter table public.reservas add column if not exists con_analisis boolean not null default false;
+alter table public.clubs add column if not exists precio_analisis numeric(8,2) not null default 5;
+grant update (precio_analisis) on public.clubs to authenticated;
+
+-- ¿Está libre ese monitor o esa máquina en ese rato?
+create or replace function public._recurso_libre(p_monitor uuid, p_maquina uuid, p_ini timestamptz, p_fin timestamptz, p_excepto uuid default null)
+returns boolean language sql stable security definer set search_path = public as $$
+  select not exists (
+    select 1 from public.reservas r
+    where r.estado = 'confirmada' and r.id is distinct from p_excepto and r.inicio < p_fin and r.fin > p_ini
+      and ((p_monitor is not null and r.monitor_id = p_monitor) or (p_maquina is not null and r.maquina_id = p_maquina)))
+$$;
+
+drop function if exists public.contratar_entrenamiento(uuid, timestamptz, uuid, uuid, int, text[], text);
+create or replace function public.contratar_entrenamiento(p_pista uuid, p_inicio timestamptz, p_monitor uuid default null,
+       p_maquina uuid default null, p_plazas int default 1, p_invitados text[] default null, p_pago text default 'monedero',
+       p_analisis boolean default false)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare
+  yo uuid := auth.uid(); c uuid; cl public.clubs; r public.reservas; f timestamptz; pista numeric; extra numeric; total numeric;
+  n int := greatest(1, least(4, coalesce(p_plazas, 1))); conc text; quien text;
+begin
+  if yo is null then raise exception 'Tienes que iniciar sesión'; end if;
+  if (p_monitor is null) = (p_maquina is null) then raise exception 'Elige un monitor o una máquina'; end if;
+  if p_pago not in ('monedero', 'recepcion') then raise exception 'Paga con tu monedero o en recepción'; end if;
+  select club_id into c from public.pistas where id = p_pista and activa;
+  if c is null then raise exception 'Esa pista no está disponible'; end if;
+  if c <> public.mi_club() then raise exception 'Esa pista no es de tu club'; end if;
+  select * into cl from public.clubs where id = c;
+  if p_inicio < now() - interval '5 minutes' then raise exception 'Esa hora ya ha pasado'; end if;
+  f := p_inicio + make_interval(mins => cl.duracion_min);
+  if p_monitor is not null then
+    select precio, nombre into extra, quien from public.monitores where id = p_monitor and club_id = c and activo;
+    if not found then raise exception 'Ese monitor no está disponible'; end if;
+  else
+    select precio, nombre into extra, quien from public.maquinas where id = p_maquina and club_id = c and activa;
+    if not found then raise exception 'Esa máquina no está disponible'; end if;
+  end if;
+  if not public._recurso_libre(p_monitor, p_maquina, p_inicio, f) then
+    raise exception '% ya tiene un entrenamiento a esa hora', quien;
+  end if;
+  pista := public.precio_turno(c, p_inicio, public.es_socio(yo, c));
+  total := pista + extra + case when coalesce(p_analisis, false) then cl.precio_analisis else 0 end;
+  begin
+    insert into public.reservas (club_id, pista_id, inicio, fin, creada_por, tipo, precio, plazas, notas, monitor_id, maquina_id, con_analisis)
+    values (c, p_pista, p_inicio, f, yo, 'entrenamiento', total, n,
+            'Contratado por el jugador' || case when coalesce(p_analisis, false) then ' · con análisis biomecánico' else '' end,
+            p_monitor, p_maquina, coalesce(p_analisis, false))
+    returning * into r;
+  exception when exclusion_violation then
+    raise exception 'Esa pista ya está reservada a esa hora';
+  end;
+  conc := 'Entrenamiento con ' || quien || case when coalesce(p_analisis, false) then ' + análisis' else '' end || ' ' || to_char(p_inicio at time zone cl.zona, 'DD/MM HH24:MI');
+  perform public._cobrar(yo, c, total, p_pago, r.id, conc);
+  insert into public.reserva_jugadores (reserva_id, user_id, importe, pagado_con)
+  values (r.id, yo, case when p_pago = 'recepcion' then 0 else total end, p_pago);
+  if n > 1 then perform public._ocupar(r, yo, n - 1, 'incluido', p_invitados, false, 0, conc); end if;
+  return r.id;
+end $$;
+grant execute on function public.contratar_entrenamiento(uuid, timestamptz, uuid, uuid, int, text[], text, boolean) to authenticated;
+
+-- El club también puede crear entrenamientos con máquina
+drop function if exists public.crear_entrenamiento(uuid, timestamptz, uuid, int, numeric, text, int);
+create or replace function public.crear_entrenamiento(p_pista uuid, p_inicio timestamptz, p_monitor uuid default null,
+                                                      p_plazas int default 4, p_precio_alumno numeric default 0,
+                                                      p_notas text default null, p_semanas int default 1, p_maquina uuid default null)
+returns json language plpgsql security definer set search_path = public as $$
+declare
+  c uuid; cl public.clubs; i int; ini timestamptz; ok int := 0; ocupadas text[] := '{}';
+  n int := greatest(1, least(8, coalesce(p_plazas, 4)));
+begin
+  select club_id into c from public.pistas where id = p_pista and activa;
+  if c is null then raise exception 'Esa pista no está disponible'; end if;
+  if not public.es_staff(c) then raise exception 'Solo el club puede crear entrenamientos'; end if;
+  if p_monitor is null and p_maquina is null then raise exception 'Elige un monitor o una máquina'; end if;
+  if p_monitor is not null and not exists (select 1 from public.monitores where id = p_monitor and club_id = c and activo) then raise exception 'Elige un monitor del club'; end if;
+  if p_maquina is not null and not exists (select 1 from public.maquinas where id = p_maquina and club_id = c and activa) then raise exception 'Elige una máquina del club'; end if;
+  select * into cl from public.clubs where id = c;
+  for i in 0 .. greatest(0, least(52, coalesce(p_semanas, 1)) - 1) loop
+    ini := p_inicio + make_interval(weeks => i);
+    if not public._recurso_libre(p_monitor, p_maquina, ini, ini + make_interval(mins => cl.duracion_min)) then
+      ocupadas := ocupadas || to_char(ini at time zone cl.zona, 'DD/MM HH24:MI'); continue;
+    end if;
+    begin
+      insert into public.reservas (club_id, pista_id, inicio, fin, creada_por, tipo, precio, plazas, notas, monitor_id, maquina_id)
+      values (c, p_pista, ini, ini + make_interval(mins => cl.duracion_min), auth.uid(), 'entrenamiento',
+              round(coalesce(p_precio_alumno, 0) * n, 2), n, nullif(trim(p_notas), ''), p_monitor, p_maquina);
+      ok := ok + 1;
+    exception when exclusion_violation then
+      ocupadas := ocupadas || to_char(ini at time zone cl.zona, 'DD/MM HH24:MI');
+    end;
+  end loop;
+  return json_build_object('creados', ok, 'ocupadas', ocupadas);
+end $$;
+grant execute on function public.crear_entrenamiento(uuid, timestamptz, uuid, int, numeric, text, int, uuid) to authenticated;
 
 -- Que la API vea al momento las funciones nuevas
 notify pgrst, 'reload schema';
