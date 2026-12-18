@@ -85,8 +85,19 @@ class LiveTrainingActivity : ComponentActivity(), FrameAnalyzer.Listener {
         else permission.launch(Manifest.permission.CAMERA)
     }
 
+    private var saved = false
+
+    /** Terminar: se guarda la sesión y se abre el informe (nota de 0 a 10 y acciones a tomar). */
+    private fun endSession() {
+        if (!saved) {
+            saved = true
+            if (TrainingStore.save(this, sessionStart, "directo", results)) SessionReportActivity.open(this, sessionStart)
+        }
+        finish()
+    }
+
     override fun onDestroy() {
-        TrainingStore.save(this, sessionStart, "directo", results)
+        if (!saved) { saved = true; TrainingStore.save(this, sessionStart, "directo", results) }
         provider?.unbindAll()
         analyzer.close()
         executor.shutdown()
@@ -152,7 +163,7 @@ class LiveTrainingActivity : ComponentActivity(), FrameAnalyzer.Listener {
             bar.addView(btn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(52)).apply { leftMargin = dp(6); rightMargin = dp(6) })
         }
         b("Girar cámara", false) { front = !front; bind() }
-        b("Terminar", true) { finish() }
+        b("Terminar e informe", true) { endSession() }
         root.addView(bar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
             bottomMargin = dp(16)
         })
@@ -240,11 +251,12 @@ class LiveTrainingActivity : ComponentActivity(), FrameAnalyzer.Listener {
     }
 
     private fun updateCounter() {
+        val who = Students.current(this).name
         if (results.isEmpty()) {
-            counter.text = "Golpea normal: la app detecta cada golpe sola."
+            counter.text = "$who · golpea normal: la app detecta cada golpe sola."
             return
         }
         val avg = results.map { it.score }.average().toInt()
-        counter.text = "Golpes: ${results.size} · media $avg/100 · mejor ${results.maxOf { it.score }}/100"
+        counter.text = "$who · golpes: ${results.size} · media $avg/100 · mejor ${results.maxOf { it.score }}/100"
     }
 }

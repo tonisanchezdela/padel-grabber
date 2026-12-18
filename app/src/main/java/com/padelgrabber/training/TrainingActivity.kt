@@ -18,13 +18,26 @@ import java.util.Locale
 object TrainingSection {
 
     fun fill(act: Activity, col: LinearLayout, showTitle: Boolean = true) {
-        val sessions = TrainingStore.list(act)
+        // Caja propia para poder repintarla al cambiar de alumno sin tocar lo que haya encima
+        val box = LinearLayout(act)
+        box.orientation = LinearLayout.VERTICAL
+        col.addView(box, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        paint(act, box, showTitle)
+    }
+
+    private fun paint(act: Activity, box: LinearLayout, showTitle: Boolean) {
+        box.removeAllViews()
+        val student = Students.current(act)
+        val sessions = TrainingStore.list(act).filter { it.studentId == student.id && it.strokes.isNotEmpty() }
         val fmt = SimpleDateFormat("d MMM · HH:mm", Locale("es", "ES"))
-        with(col) {
+        with(box) {
             if (showTitle) title("Entrenamientos")
-            label("Analiza la biomecánica de tus golpes con la cámara del móvil.")
-            label("Juegas con la mano…")
-            choice(listOf("Derecha (diestro)", "Izquierda (zurdo)"), if (TrainingStore.rightHanded(act)) 0 else 1) {
+            label("Analiza la biomecánica de los golpes con la cámara del móvil. Al terminar cada sesión tienes una nota de 0 a 10 y las acciones a tomar.")
+            button("Alumno: ${student.name}  ▾") {
+                Students.pick(act) { paint(act, box, showTitle) }
+            }
+            label("${student.name} juega con la mano…")
+            choice(listOf("Derecha (diestro)", "Izquierda (zurdo)"), if (student.rightHanded) 0 else 1) {
                 TrainingStore.setRightHanded(act, it == 0)
             }
             button("Analizar golpes en directo", primary = true) {
@@ -37,30 +50,30 @@ object TrainingSection {
                 act.startActivity(Intent(act, GuideActivity::class.java))
             }
 
-            title("Tu progreso", 20f)
+            title("Progreso de ${student.name}", 20f)
             if (sessions.isEmpty()) {
-                label("Aquí verás tu nota media por golpe cuando hayas analizado alguno.")
+                label("Aquí verás la nota de cada sesión y las curvas de progreso cuando analices algún golpe.")
             } else {
-                val all = sessions.flatMap { it.strokes }
-                val byStroke = all.groupBy { it.optString("stroke") }
-                for (s in Stroke.values()) {
-                    val list = byStroke[s.name] ?: continue
-                    val avg = list.map { it.optInt("score") }.average().toInt()
-                    val recent = list.take(5).map { it.optInt("score") }.average().toInt()
-                    label("${s.title}: media $avg/100 en ${list.size} golpes · últimos 5: $recent", 16f, ResultCard.scoreColor(avg))
-                }
+                val notas = sessions.sortedBy { it.start }.map { SessionReport.nota(it.strokes) }
+                label(
+                    "Última sesión: ${SessionReport.notaText(notas.last())}/10 · ${sessions.size} sesiones" +
+                        if (notas.size > 1) " · primera: ${SessionReport.notaText(notas.first())}/10" else "",
+                    16f, ResultCard.scoreColor((notas.last() * 10).toInt())
+                )
+                button("Ver curvas de progreso", primary = true) { ProgressActivity.open(act, student.id) }
                 title("Sesiones", 18f)
                 for (ses in sessions.take(12)) {
-                    val avg = ses.strokes.map { it.optInt("score") }.average().toInt()
-                    label(
+                    val t = label(
                         "${fmt.format(Date(ses.start))} · ${if (ses.source == "video") "vídeo" else "directo"} · " +
-                            "${ses.strokes.size} golpes · media $avg/100", 14f, Ui.GREY
+                            "${ses.strokes.size} golpes · nota ${SessionReport.notaText(SessionReport.nota(ses.strokes))}/10  › informe",
+                        14f, Ui.WHITE
                     )
+                    t.setOnClickListener { SessionReportActivity.open(act, ses.start) }
                 }
             }
             label(
                 "Las medidas se toman en 2D con la cámara y los rangos son orientativos para jugadores aficionados. " +
-                    "Úsalos como guía junto a tu entrenador.", 12f, Ui.GREY
+                    "Úsalos como guía junto al entrenador.", 12f, Ui.GREY
             )
         }
     }

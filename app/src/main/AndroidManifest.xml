@@ -48,6 +48,8 @@
         <activity android:name=".club.ClubActivity" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".training.TrainingActivity" />
         <activity android:name=".training.GuideActivity" />
+        <activity android:name=".training.SessionReportActivity" />
+        <activity android:name=".training.ProgressActivity" />
         <activity android:name=".training.VideoAnalysisActivity" />
         <activity
             android:name=".training.LiveTrainingActivity"

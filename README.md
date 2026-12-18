@@ -12,7 +12,7 @@ App Android para grabar partidas de pádel con el propio móvil. El marcador va 
 | 4 | **Videoarbitraje**: un jugador mira a cualquier cámara con un brazo levantado 3 segundos → se repiten los últimos segundos desde todas las cámaras, a cámara lenta. También con el botón VAR. |
 | 5 | **Multicámara y directo** en la wifi del club: los móviles de los jugadores en modo «Cámara extra» envían su imagen al móvil principal, que hace de realizador. Cualquiera en la wifi ve el directo en el navegador (o en la app), y con el PIN puede apuntar puntos. |
 | 6 | **Plataforma web**: los vídeos se suben a Supabase y se ven y descargan desde una web (GitHub Pages). |
-| 7 | **Entrenamiento**: análisis de golpes en directo o desde un vídeo (codo, hombro, rodillas, giro del tronco, altura del impacto, terminación) con nota y consejos, y guía de biomecánica de derecha, revés, volea, bandeja, víbora, remate y saque. |
+| 7 | **Entrenamiento**: análisis de golpes en directo o desde un vídeo (codo, hombro, rodillas, giro del tronco, altura del impacto, terminación) con nota y consejos, y guía de biomecánica de derecha, revés, volea, bandeja, víbora, remate y saque. Cada análisis va a un **alumno** (o a ti); al terminar cada sesión sale un **informe con nota de 0 a 10**, nota por golpe, **acciones a tomar** y lo que sale bien (se puede compartir), y cada alumno tiene su **seguimiento con curvas de progreso** de la nota y de cada medida biomecánica de cada golpe. |
 
 ## MASTER y PARTIDAS (el club, como Matchpoint)
 

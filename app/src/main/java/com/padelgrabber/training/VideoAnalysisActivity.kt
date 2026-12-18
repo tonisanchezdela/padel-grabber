@@ -44,6 +44,7 @@ class VideoAnalysisActivity : ComponentActivity() {
     @Volatile private var cancelled = false
     private val handler = Handler(Looper.getMainLooper())
     private var playing = false
+    private var savedStart = -1L
 
     private val picker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) analyze(uri)
@@ -158,7 +159,8 @@ class VideoAnalysisActivity : ComponentActivity() {
                     Ui.toast(this, "No se pudo leer el vídeo${if (err != null) ": $err" else ""}")
                     showStart()
                 } else {
-                    TrainingStore.save(this, System.currentTimeMillis(), "video", results)
+                    val st = System.currentTimeMillis()
+                    savedStart = if (TrainingStore.save(this, st, "video", results)) st else -1L
                     showResults()
                 }
             }
@@ -217,6 +219,11 @@ class VideoAnalysisActivity : ComponentActivity() {
             } else {
                 val avg = results.map { it.score }.average().toInt()
                 title("${results.size} golpes · media $avg/100", 20f, ResultCard.scoreColor(avg))
+                if (savedStart > 0) {
+                    button("Informe de la sesión · nota ${SessionReport.notaText(avg / 10f)}/10", primary = true) {
+                        SessionReportActivity.open(this@VideoAnalysisActivity, savedStart)
+                    }
+                }
                 results.forEachIndexed { n, r ->
                     val card = ResultCard.view(context, r)
                     card.setOnClickListener {

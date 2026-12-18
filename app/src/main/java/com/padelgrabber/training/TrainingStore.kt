@@ -14,23 +14,31 @@ import java.io.File
 /** Sesiones de entrenamiento guardadas en el móvil. */
 object TrainingStore {
 
-    class Session(val start: Long, val source: String, val strokes: List<JSONObject>)
+    class Session(
+        val start: Long,
+        val source: String,
+        val strokes: List<JSONObject>,
+        val studentId: String = Students.ME,
+        val studentName: String = "Yo"
+    )
 
     private fun dir(ctx: Context): File = File(ctx.filesDir, "training").also { it.mkdirs() }
 
-    fun rightHanded(ctx: Context): Boolean =
-        ctx.getSharedPreferences("padel_grabber", Context.MODE_PRIVATE).getBoolean("right_handed", true)
+    /** Mano del alumno que se está analizando. */
+    fun rightHanded(ctx: Context): Boolean = Students.current(ctx).rightHanded
 
-    fun setRightHanded(ctx: Context, v: Boolean) {
-        ctx.getSharedPreferences("padel_grabber", Context.MODE_PRIVATE).edit().putBoolean("right_handed", v).apply()
-    }
+    fun setRightHanded(ctx: Context, v: Boolean) = Students.setRightHanded(ctx, Students.current(ctx).id, v)
 
-    fun save(ctx: Context, start: Long, source: String, results: List<StrokeResult>) {
-        if (results.isEmpty()) return
+    /** Guarda la sesión del alumno actual. Devuelve false si no había golpes. */
+    fun save(ctx: Context, start: Long, source: String, results: List<StrokeResult>): Boolean {
+        if (results.isEmpty()) return false
         val arr = JSONArray()
         results.forEach { arr.put(it.toJson()) }
+        val st = Students.current(ctx)
         val o = JSONObject().put("start", start).put("source", source).put("strokes", arr)
+            .put("student", st.id).put("studentName", st.name)
         File(dir(ctx), "$start.json").writeText(o.toString())
+        return true
     }
 
     fun list(ctx: Context): List<Session> {
@@ -39,7 +47,9 @@ object TrainingStore {
             try {
                 val o = JSONObject(f.readText())
                 val a = o.optJSONArray("strokes") ?: JSONArray()
-                Session(o.optLong("start"), o.optString("source"), (0 until a.length()).map { a.getJSONObject(it) })
+                val sid = o.optString("student", Students.ME).ifBlank { Students.ME }
+                val name = Students.byId(ctx, sid)?.name ?: o.optString("studentName", "Yo")
+                Session(o.optLong("start"), o.optString("source"), (0 until a.length()).map { a.getJSONObject(it) }, sid, name)
             } catch (e: Exception) {
                 null
             }
