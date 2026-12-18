@@ -946,7 +946,7 @@ class ClubActivity : ComponentActivity() {
                     text("${b.optInt("sesiones")} sesiones · válido ${b.optInt("validez_dias")} días", 14f, Ui.GREY)
                     row {
                         chip("Comprar con mi saldo", primary = true) { buy("comprar_bono", "p_bono", b.getString("id"), b.optString("nombre")) }
-                        chip("Con tarjeta") { PagosDemo.pagar(this@ClubActivity, b.optString("nombre"), b.optDouble("precio")) }
+                        chip("Con tarjeta") { PagosDemo.pagar(this@ClubActivity, b.optString("nombre"), b.optDouble("precio"), onPaid = { met -> buyCard("comprar_bono", "p_bono", b.getString("id"), met) }) }
                     }
                 }
                 if (catC.isNotEmpty()) title("Hacerte socio", 18f)
@@ -955,10 +955,10 @@ class ClubActivity : ComponentActivity() {
                     text("${c.optInt("meses")} ${if (c.optInt("meses") == 1) "mes" else "meses"}", 14f, Ui.GREY)
                     row {
                         chip("Pagar con mi saldo", primary = true) { buy("pagar_cuota", "p_cuota", c.getString("id"), c.optString("nombre")) }
-                        chip("Con tarjeta") { PagosDemo.pagar(this@ClubActivity, c.optString("nombre"), c.optDouble("importe")) }
+                        chip("Con tarjeta") { PagosDemo.pagar(this@ClubActivity, c.optString("nombre"), c.optDouble("importe"), onPaid = { met -> buyCard("pagar_cuota", "p_cuota", c.getString("id"), met) }) }
                     }
                 }
-                label("También puedes pagarlos en recepción. El pago con tarjeta es de ejemplo: aún no hay pasarela.", 13f, Ui.GREY)
+                label("También puedes pagarlos en recepción. Aún no hay pasarela: el pago con tarjeta es de prueba y no se cobra nada.", 13f, Ui.GREY)
             }
         }
     }
@@ -999,6 +999,13 @@ class ClubActivity : ComponentActivity() {
                 }
             }
             .setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun buyCard(fn: String, param: String, id: String, metodo: String) {
+        bg({ ClubApi.rpc(fn, JSONObject().put(param, id).put("p_pago", metodo)) }) {
+            Ui.toast(this, "¡Pagado! (pago de prueba)")
+            show()
+        }
     }
 
     private fun buy(fn: String, param: String, id: String, name: String) {

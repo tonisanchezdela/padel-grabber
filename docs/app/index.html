@@ -149,13 +149,18 @@
       S[1].map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></div>' +
       (logged ? '<p>' + eur(precioMod(mod)) + ' al mes. Se renueva cuando tú quieras; no hay cargos automáticos.</p>' +
         '<button class="btn prim block" id="sub1">Suscribirme 1 mes con mi saldo (' + eur(precioMod(mod)) + ')</button>' +
-        '<button class="btn block" id="sub2">Pagar con tarjeta</button><p class="demo">El pago con tarjeta es de ejemplo: aún no hay pasarela. Para recargar tu saldo, paga en recepción.</p>'
+        '<button class="btn block" id="sub2">Pagar con tarjeta, Bizum o Google Pay</button><p class="demo">Aún no hay pasarela de pago: el pago con tarjeta es de prueba y no se cobra nada.</p>'
         : '<p>Entra con tu cuenta del club para suscribirte.</p><button class="btn prim block" id="sublog">Entrar o crear cuenta</button>') +
       (mod === 'multimedia' ? '<p class="muted">Grabar y emitir se hace con la app Android; aquí ves tus vídeos subidos.</p>' : '<p class="muted">El análisis con cámara se hace con la app Android; aquí tienes la guía.</p>');
     if (mod === 'entrenamientos') { app.insertAdjacentHTML('beforeend', CONTRATAR_CARD.replace('class="card"', 'class="card" style="margin-top:18px"')); $('ctr').onclick = function () { go('contratar'); }; }
     if ($('sublog')) $('sublog').onclick = function () { afterLogin = view; go('login'); };
     if ($('sub1')) $('sub1').onclick = function () { subscribe(mod, view); };
-    if ($('sub2')) $('sub2').onclick = function () { demoPago('Suscripción ' + S[0] + ' · 1 mes', precioMod(mod)); };
+    if ($('sub2')) $('sub2').onclick = function () { subCard(mod, view); };
+  }
+  function subCard(mod, view) {
+    demoPago('Suscripción ' + SUBS[mod][0] + ' · 1 mes', precioMod(mod), function (met) {
+      return rpc('suscribirse', { p_modulo: mod, p_pago: met }).then(function (h) { toast(SUBS[mod][0] + ' activo hasta el ' + fdate(h)); go(view); });
+    });
   }
   function subscribe(mod, view) {
     if (!confirm('Se cobrarán ' + eur(precioMod(mod)) + ' de tu monedero por un mes de ' + SUBS[mod][0] + '.')) return;
@@ -460,7 +465,7 @@
         }).join('');
         box.onclick = function (e) {
           var b = e.target.closest('[data-sub]'); if (b) { subscribe(b.dataset.sub, 'yo'); return; }
-          b = e.target.closest('[data-subcard]'); if (b) demoPago('Suscripción ' + SUBS[b.dataset.subcard][0] + ' · 1 mes', precioMod(b.dataset.subcard));
+          b = e.target.closest('[data-subcard]'); if (b) subCard(b.dataset.subcard, 'yo');
         };
       }).catch(function () {});
       $('ys').value = p.lado || 'indiferente';
@@ -818,12 +823,12 @@
         (r[4].length ? '<h2>Comprar un bono</h2>' : '') + r[4].map(function (b) {
           return '<div class="card"><b>' + esc(b.nombre) + ' · ' + eur(b.precio) + '</b><p class="muted">' + b.sesiones + ' sesiones · válido ' + b.validez_dias + ' días</p>' +
             '<button class="chip prim" data-buy="comprar_bono" data-k="p_bono" data-id="' + b.id + '" data-n="' + esc(b.nombre) + '">Comprar con mi saldo</button>' +
-            '<button class="chip" data-card="' + esc(b.nombre) + '" data-imp="' + b.precio + '">Con tarjeta</button></div>';
+            '<button class="chip" data-card="' + esc(b.nombre) + '" data-imp="' + b.precio + '" data-fn="comprar_bono" data-k="p_bono" data-id="' + b.id + '">Con tarjeta</button></div>';
         }).join('') +
         (r[5].length ? '<h2>Hacerte socio</h2>' : '') + r[5].map(function (c) {
           return '<div class="card"><b>' + esc(c.nombre) + ' · ' + eur(c.importe) + '</b><p class="muted">' + c.meses + (c.meses === 1 ? ' mes' : ' meses') + '</p>' +
             '<button class="chip prim" data-buy="pagar_cuota" data-k="p_cuota" data-id="' + c.id + '" data-n="' + esc(c.nombre) + '">Pagar con mi saldo</button>' +
-            '<button class="chip" data-card="' + esc(c.nombre) + '" data-imp="' + c.importe + '">Con tarjeta</button></div>';
+            '<button class="chip" data-card="' + esc(c.nombre) + '" data-imp="' + c.importe + '" data-fn="pagar_cuota" data-k="p_cuota" data-id="' + c.id + '">Con tarjeta</button></div>';
         }).join('') +
         '<h2>Movimientos</h2>' + (r[1].length ? '<div class="card">' + r[1].map(function (m) {
           return '<div class="mov"><span>' + esc(m.concepto || m.tipo) + '<br><span class="muted">' + fdt(m.creado) + '</span></span><b class="' + (m.importe >= 0 ? 'lime' : '') + '">' + (m.importe > 0 ? '+' : '') + eur(m.importe) + '</b></div>';
@@ -832,7 +837,11 @@
       app.onclick = function (e) {
         var b = e.target.closest('[data-buy]');
         if (b) { if (confirm(b.dataset.n + ': se cobrará de tu monedero.')) { var p = {}; p[b.dataset.k] = b.dataset.id; rpc(b.dataset.buy, p).then(function () { toast('¡Hecho!'); go('saldo'); }).catch(fail); } return; }
-        var c = e.target.closest('[data-card]'); if (c) demoPago(c.dataset.card, c.dataset.imp);
+        var c = e.target.closest('[data-card]');
+        if (c) demoPago(c.dataset.card, c.dataset.imp, function (met) {
+          var p = { p_pago: met }; p[c.dataset.k] = c.dataset.id;
+          return rpc(c.dataset.fn, p).then(function () { toast('¡Pagado! (pago de prueba)'); go('saldo'); });
+        });
       };
     });
   }
@@ -861,17 +870,20 @@
     };
   }
 
-  function demoPago(concepto, importe) {
-    sheet('<h2>Pagar</h2><p class="demo">MODO EJEMPLO · aún no hay pasarela de pago, no se cobra nada</p><p>' + esc(concepto) + '</p>' +
+  // Pago con tarjeta en modo pruebas. Con onPaid(metodo) se hace la operación de verdad (sin cobrar nada).
+  function demoPago(concepto, importe, onPaid) {
+    sheet('<h2>Pagar</h2><p class="demo">MODO PRUEBAS · aún no hay pasarela de pago: no se cobra nada de verdad</p><p>' + esc(concepto) + '</p>' +
       '<label>Importe</label><input id="di" type="number" step="0.01" value="' + (importe || 20) + '"' + (importe ? ' disabled' : '') + '>' +
-      opt('dm', 'Tarjeta', 'Tarjeta', true) + opt('dm', 'Bizum', 'Bizum', false) + opt('dm', 'Google Pay', 'Google Pay / Apple Pay', false) +
+      opt('dm', 'tarjeta', 'Tarjeta', true) + opt('dm', 'bizum', 'Bizum', false) + opt('dm', 'google_pay', 'Google Pay / Apple Pay', false) +
       '<label>Número de tarjeta (ejemplo)</label><input value="4242 4242 4242 4242"><div class="row"><input value="12/29" style="width:45%"><input value="123" style="width:45%"></div>' +
-      '<button class="btn prim block" id="dok">Pagar (ejemplo)</button><button class="btn block" id="dx">Cancelar</button>');
+      '<button class="btn prim block" id="dok">Pagar</button><button class="btn block" id="dx">Cancelar</button>');
     $('dx').onclick = close;
     $('dok').onclick = function () {
       this.textContent = 'Procesando…'; this.disabled = true;
+      var met = radio('dm') || 'tarjeta';
       setTimeout(function () {
-        sheet('<h2>✓ Pago de ejemplo aprobado</h2><p>' + eur(val('di') || importe) + ' con ' + esc(radio('dm') || 'tarjeta') + '.</p><p class="muted">Es solo una demostración: no se ha cobrado nada ni ha cambiado tu saldo. Cuando el club active la pasarela, aquí se pagará de verdad.</p><button class="btn prim block" id="dv">Vale</button>');
+        if (onPaid) { close(); onPaid(met).catch(fail); return; }
+        sheet('<h2>✓ Pago de ejemplo aprobado</h2><p>' + eur(val('di') || importe) + ' con ' + esc(metodoTxt(met)) + '.</p><p class="muted">Es solo una demostración: no se ha cobrado nada ni ha cambiado tu saldo. Cuando el club active la pasarela, aquí se pagará de verdad.</p><button class="btn prim block" id="dv">Vale</button>');
         $('dv').onclick = close;
       }, 1400);
     };

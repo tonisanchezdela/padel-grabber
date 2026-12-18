@@ -15,7 +15,7 @@ import java.time.LocalDate
  */
 object PagosDemo {
 
-    const val AVISO = "MODO EJEMPLO · aún no hay pasarela de pago, no se cobra nada"
+    const val AVISO = "MODO PRUEBAS · aún no hay pasarela de pago: no se cobra nada de verdad"
 
     class Pago(val fecha: LocalDate, val cliente: String, val concepto: String, val importe: Double, val metodo: String, val estado: String)
 
@@ -40,8 +40,12 @@ object PagosDemo {
         else -> 0xFFFF7A6B.toInt()
     }
 
-    /** Formulario de pago de ejemplo: no cobra ni cambia nada. */
-    fun pagar(a: Activity, concepto: String, importe: Double?, onDone: () -> Unit = {}) {
+    /**
+     * Formulario de pago con tarjeta, Bizum o Google Pay en modo pruebas: no cobra nada.
+     * Si se pasa [onPaid], al aprobarse se hace la operación de verdad (suscripción, bono, cuota…)
+     * con el método elegido ("tarjeta", "bizum", "google_pay"); el club decide en el MASTER si lo permite.
+     */
+    fun pagar(a: Activity, concepto: String, importe: Double?, onDone: () -> Unit = {}, onPaid: ((String) -> Unit)? = null) {
         val col = ClubDialogs.column(a)
         val warn = TextView(a)
         warn.text = AVISO
@@ -59,12 +63,14 @@ object PagosDemo {
         ClubDialogs.field(a, col, "Caducidad", "12/29")
         ClubDialogs.field(a, col, "CVC", "123", InputType.TYPE_CLASS_NUMBER)
         AlertDialog.Builder(a).setTitle("Pagar").setView(ClubDialogs.scroll(a, col))
-            .setPositiveButton("Pagar (ejemplo)") { _, _ ->
+            .setPositiveButton("Pagar") { _, _ ->
                 val v = importe ?: amount?.text?.toString()?.replace(',', '.')?.toDoubleOrNull() ?: 0.0
                 val m = listOf("tarjeta", "Bizum", "Google Pay")[ClubDialogs.index(metodo)]
-                val wait = AlertDialog.Builder(a).setTitle("Procesando…").setMessage("Conectando con la pasarela de ejemplo").setCancelable(false).show()
+                val code = listOf("tarjeta", "bizum", "google_pay")[ClubDialogs.index(metodo)]
+                val wait = AlertDialog.Builder(a).setTitle("Procesando…").setMessage("Conectando con la pasarela de pruebas").setCancelable(false).show()
                 Handler(Looper.getMainLooper()).postDelayed({
                     wait.dismiss()
+                    if (onPaid != null) { onPaid(code); return@postDelayed }
                     AlertDialog.Builder(a).setTitle("✓ Pago de ejemplo aprobado")
                         .setMessage("${Fmt.euros(v)} con $m.\n\nEs solo una demostración: no se ha cobrado nada ni ha cambiado tu saldo. Cuando el club active la pasarela, aquí se pagará de verdad.")
                         .setPositiveButton("Vale") { _, _ -> onDone() }.show()

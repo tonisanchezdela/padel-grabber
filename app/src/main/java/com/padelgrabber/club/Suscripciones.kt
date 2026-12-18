@@ -102,10 +102,21 @@ object Suscripciones {
                             }
                         }.setNegativeButton("Cancelar", null).show()
                 }
-                button("Pagar con tarjeta") { PagosDemo.pagar(a, "Suscripción ${nombre(m)} · 1 mes", info.precio) }
-                label("El pago con tarjeta es de ejemplo: aún no hay pasarela. Para recargar tu saldo, paga en recepción.", 13f, Ui.GREY)
+                button("Pagar con tarjeta, Bizum o Google Pay") { pagarTarjeta(a, m, info.precio, onActive) }
+                label("Aún no hay pasarela de pago: el pago con tarjeta es de prueba y no se cobra nada.", 13f, Ui.GREY)
             }
         }
+    }
+
+    /** Suscribirse pagando con tarjeta (modo pruebas): activa el módulo un mes. */
+    fun pagarTarjeta(a: Activity, m: String, precio: Double, done: () -> Unit) {
+        PagosDemo.pagar(a, "Suscripción ${nombre(m)} · 1 mes", precio, onPaid = { met ->
+            a.bg({ ClubApi.rpc("suscribirse", JSONObject().put("p_modulo", m).put("p_pago", met)).trim().trim('"') }) { h ->
+                save(a, m, h)
+                Ui.toast(a, "¡Listo! ${nombre(m)} activo hasta el ${fecha(h)}")
+                done()
+            }
+        })
     }
 
     /** Acceso a contratar entrenamiento con entrenador o máquina (no necesita suscripción). */
@@ -132,7 +143,7 @@ object Suscripciones {
                             save(a, m, nh); Ui.toast(a, "${nombre(m)} activa hasta el ${fecha(nh)}"); onChange()
                         }
                     }
-                    .setNeutralButton("Con tarjeta") { _, _ -> PagosDemo.pagar(a, "Suscripción ${nombre(m)} · 1 mes", info.precio) }
+                    .setNeutralButton("Con tarjeta") { _, _ -> pagarTarjeta(a, m, info.precio, onChange) }
                     .setNegativeButton("Cancelar", null).show()
             }
         }

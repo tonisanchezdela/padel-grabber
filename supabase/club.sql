@@ -581,8 +581,8 @@ begin
   select * into b from public.bonos where id = p_bono and activo;
   if not found then raise exception 'Ese bono no está disponible'; end if;
   if u <> yo and not public.es_staff(b.club_id) then raise exception 'Solo el club puede vender bonos a otra persona'; end if;
-  if p_pago = 'recepcion' and not public.es_staff(b.club_id) then raise exception 'Paga con tu monedero o en recepción'; end if;
   select * into cl from public.clubs where id = b.club_id;
+  perform public._check_pago(p_pago, cl, public.es_staff(b.club_id));
   if p_pago = 'monedero' and b.precio > 0 then
     perform public._mover_saldo(u, b.club_id, -b.precio, 'bono', 'Compra ' || b.nombre, null, cl.permitir_saldo_negativo);
   end if;
@@ -605,8 +605,8 @@ begin
   select * into q from public.cuotas where id = p_cuota and activo;
   if not found then raise exception 'Esa cuota no está disponible'; end if;
   if u <> yo and not public.es_staff(q.club_id) then raise exception 'Solo el club puede cobrar cuotas a otra persona'; end if;
-  if p_pago = 'recepcion' and not public.es_staff(q.club_id) then raise exception 'Paga con tu monedero o en recepción'; end if;
   select * into cl from public.clubs where id = q.club_id;
+  perform public._check_pago(p_pago, cl, public.es_staff(q.club_id));
   select greatest(current_date, coalesce(max(hasta) + 1, current_date)) into d
     from public.cuotas_usuario where user_id = u and club_id = q.club_id;
   h := (d + make_interval(months => q.meses))::date - 1;
@@ -1749,11 +1749,17 @@ create policy "ver" on public.suscripciones for select to authenticated using (u
 grant select on public.suscripciones to authenticated;
 
 -- Hasta qué día tiene activo un módulo el jugador (null = sin suscripción)
+-- El personal del club (gestor, recepción, monitores) tiene todos los módulos sin pagar
 create or replace function public.mi_suscripcion(p_modulo text)
-returns date language sql stable security definer set search_path = public as $$
-  select max(hasta) from public.suscripciones
-  where user_id = auth.uid() and modulo = p_modulo and hasta >= current_date and hasta >= desde
-$$;
+returns date language plpgsql stable security definer set search_path = public as $$
+declare c uuid; h date;
+begin
+  select club_id into c from public.profiles where id = auth.uid();
+  if c is not null and public.es_staff(c) then return date '2099-12-31'; end if;
+  select max(hasta) into h from public.suscripciones
+   where user_id = auth.uid() and modulo = p_modulo and hasta >= current_date and hasta >= desde;
+  return h;
+end $$;
 
 -- Suscribirse (o renovar): se suma a lo que quede. El club puede hacerlo para otro, en recepción o gratis.
 create or replace function public.suscribirse(p_modulo text, p_pago text default 'monedero', p_meses int default 1, p_user uuid default null)
@@ -1768,8 +1774,7 @@ begin
   select * into cl from public.clubs where id = c;
   staff := public.es_staff(c);
   if u <> yo and not staff then raise exception 'Solo el club puede suscribir a otra persona'; end if;
-  if p_pago in ('recepcion', 'gratis') and not staff then raise exception 'Paga con tu monedero o con tarjeta'; end if;
-  if p_pago not in ('monedero', 'recepcion', 'gratis') then raise exception 'Forma de pago no válida'; end if;
+  perform public._check_pago(p_pago, cl, staff);
   precio := case when p_pago = 'gratis' then 0 else n * case when p_modulo = 'multimedia' then cl.precio_multimedia else cl.precio_entrenamientos end end;
   select greatest(current_date, coalesce(max(hasta) + 1, current_date)) into ini
     from public.suscripciones where user_id = u and modulo = p_modulo and hasta >= current_date and hasta >= desde;
@@ -2026,5 +2031,29 @@ revoke execute on function public.solicitar_recarga(numeric, text) from public, 
 revoke execute on function public.resolver_recarga(uuid, boolean, text) from public, anon;
 grant execute on function public.solicitar_recarga(numeric, text) to authenticated;
 grant execute on function public.resolver_recarga(uuid, boolean, text) to authenticated;
+
+notify pgrst, 'reload schema';
+
+-- ================================================================ PAGOS CON TARJETA DE PRUEBA
+-- Mientras no haya pasarela, el club decide si los pagos con tarjeta, Bizum o Google Pay de la app
+-- se dan por buenos (modo pruebas: no se cobra nada) o no se permiten.
+alter table public.clubs add column if not exists pagos_prueba boolean not null default true;
+
+create or replace function public._check_pago(p_pago text, cl public.clubs, staff boolean)
+returns void language plpgsql stable as $$
+begin
+  if p_pago = 'monedero' then return; end if;
+  if p_pago in ('recepcion', 'gratis') then
+    if not staff then raise exception 'Paga con tu saldo o con tarjeta'; end if;
+    return;
+  end if;
+  if p_pago in ('tarjeta', 'bizum', 'google_pay') then
+    if not coalesce(cl.pagos_prueba, false) then
+      raise exception 'El pago con tarjeta aún no está disponible: paga con tu saldo o en recepción';
+    end if;
+    return;
+  end if;
+  raise exception 'Forma de pago no válida';
+end $$;
 
 notify pgrst, 'reload schema';

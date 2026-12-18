@@ -1410,7 +1410,12 @@
     var MET = { tarjeta: 'Tarjeta', bizum: 'Bizum', google_pay: 'Google Pay', recepcion: 'En recepción' };
     var pend = rec.filter(function (x) { return x.estado === 'pendiente'; }), hechas = rec.filter(function (x) { return x.estado !== 'pendiente'; });
     var modo = club.recargas_app || 'aprobar';
-    var recHtml = '<div class="card"><h3 style="margin-top:0">Recargas de saldo desde la app</h3>' +
+    var pruebas = club.pagos_prueba !== false;
+    var recHtml = '<div class="card"><h3 style="margin-top:0">Pagos con tarjeta desde la app</h3>' +
+      '<label>Mientras no haya pasarela, los pagos con tarjeta, Bizum o Google Pay de la app (suscripciones, bonos y cuotas)…</label><select id="pprueba">' +
+      '<option value="1"' + (pruebas ? ' selected' : '') + '>Se dan por pagados (modo pruebas, no se cobra nada)</option>' +
+      '<option value="0"' + (pruebas ? '' : ' selected') + '>No se permiten: solo saldo o recepción</option></select></div>' +
+      '<div class="card"><h3 style="margin-top:0">Recargas de saldo desde la app</h3>' +
       '<label>Cuando un jugador recarga desde la app…</label><select id="rmodo">' +
       [['aprobar', 'Queda pendiente y la apruebo yo (recomendado)'], ['directa', 'Se carga al momento (modo pruebas, no se cobra nada)'], ['no', 'No se puede recargar desde la app']].map(function (o) {
         return '<option value="' + o[0] + '"' + (o[0] === modo ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>' +
@@ -1434,6 +1439,9 @@
           '</td><td class="' + col[p[5]] + '">' + p[5] + '</td></tr>';
       }).join('') + '</table></div>';
     document.getElementById('pgs').onclick = function () { demoPago('Cobro de prueba'); };
+    document.getElementById('pprueba').onchange = function () {
+      sb.from('clubs').update({ pagos_prueba: this.value === '1' }).eq('id', club.id).select().single().then(q).then(function (n) { club = n; toast('Guardado'); }).catch(fail);
+    };
     document.getElementById('rmodo').onchange = function () {
       var v = this.value;
       sb.from('clubs').update({ recargas_app: v }).eq('id', club.id).select().single().then(q).then(function (n) { club = n; toast('Guardado'); }).catch(fail);
