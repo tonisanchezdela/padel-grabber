@@ -24,6 +24,9 @@ class CourtOverlayView(ctx: Context) : View(ctx) {
     /** Pies detectados (0..1). */
     var players: List<PointF> = emptyList()
         set(v) { field = v; invalidate() }
+    /** Bola vista ahora (0..1) o null. */
+    var ball: PointF? = null
+        set(v) { field = v; invalidate() }
     var formation = false
         set(v) { field = v; invalidate() }
     var showLines = true
@@ -145,6 +148,14 @@ class CourtOverlayView(ctx: Context) : View(ctx) {
             val q = c.quadrant(c.toCourt(p.x, p.y))
             fill.color = if (q < 0) 0x88FFFFFF.toInt() else if (formation) Color.WHITE else Ui.LIME
             canvas.drawCircle(v.x, v.y, 7f * dp, fill)
+        }
+        ball?.let { b ->
+            val v = toView(b.x, b.y)
+            line.alpha = 255
+            val old = line.color
+            line.color = Color.YELLOW
+            canvas.drawCircle(v.x, v.y, 9f * dp, line)
+            line.color = old
         }
     }
 }

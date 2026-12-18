@@ -30,6 +30,8 @@ class FrameAnalyzer(private val listener: Listener) : ImageAnalysis.Analyzer {
 
     interface Listener {
         fun onMotion(level: Float, wallMs: Long) {}
+        /** Fotograma completo en NV21 (para seguir la bola). No guardar la referencia: se reutiliza. */
+        fun onFrame(nv21: ByteArray, width: Int, height: Int, rotation: Int, wallMs: Long) {}
         fun onJpeg(jpeg: ByteArray, width: Int, height: Int) {}
         fun onPose(pose: Pose, width: Int, height: Int, wallMs: Long) {}
     }
@@ -63,6 +65,7 @@ class FrameAnalyzer(private val listener: Listener) : ImageAnalysis.Analyzer {
             val rotation = image.imageInfo.rotationDegrees
 
             listener.onMotion(motion(data, w, h), now)
+            listener.onFrame(data, w, h, rotation, now)
 
             if (jpegEnabled) {
                 val jpeg = toJpeg(data, w, h, rotation, jpegQuality)

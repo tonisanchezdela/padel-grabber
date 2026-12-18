@@ -71,6 +71,11 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("auto_rally", true)
         set(v) = sp.edit().putBoolean("auto_rally", v).apply()
 
+    /** Apuntar solo cada punto siguiendo la bola: si se para en tu campo, el punto es del rival. */
+    var autoScoreBall: Boolean
+        get() = sp.getBoolean("auto_score_ball", true)
+        set(v) = sp.edit().putBoolean("auto_score_ball", v).apply()
+
     var gestureReview: Boolean
         get() = sp.getBoolean("gesture", true)
         set(v) = sp.edit().putBoolean("gesture", v).apply()
