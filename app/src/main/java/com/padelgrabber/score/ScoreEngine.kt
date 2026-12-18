@@ -141,6 +141,14 @@ class ScoreEngine(val cfg: MatchConfig) {
         )
     }
 
+    /** Resultado de un set apuntado a mano (juegos, o puntos si es el super tie-break). */
+    fun manualSet(s: ScoreState, a: Int, b: Int): Outcome {
+        if (s.finished || a == b) return Outcome(s, 0)
+        val set = if (s.superTb) SetScore(if (a > b) 1 else 0, if (b > a) 1 else 0, a, b, superTb = true)
+        else SetScore(a, b)
+        return finishSet(s, set, 1 - s.server)
+    }
+
     private fun finishSet(s: ScoreState, set: SetScore, nextServer: Int): Outcome {
         val sets = s.sets + set
         val sa = sets.count { it.a > it.b }

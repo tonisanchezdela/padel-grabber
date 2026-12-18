@@ -51,6 +51,8 @@ data class Marker(val type: String, val tMs: Long, val text: String) {
         const val RESUME = "resume"
         const val SERVE = "serve"   // saque confirmado (4 jugadores en su sitio)
         const val RALLY = "rally"   // punto detectado solo: t = fin, text = inicio
+        const val REPLAY = "replay" // cada 5 puntos: repetición de sus 7 últimos segundos (t = fin, text = nº de punto)
+        const val SET = "set"       // resultado de set apuntado a mano (text = "6-4")
         fun fromJson(o: JSONObject) = Marker(o.optString("type"), o.optLong("t"), o.optString("text"))
     }
 }

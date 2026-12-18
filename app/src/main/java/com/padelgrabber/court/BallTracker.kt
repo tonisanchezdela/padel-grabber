@@ -6,8 +6,8 @@ import kotlin.math.abs
 import kotlin.math.hypot
 
 /**
- * Sigue la bola (amarillo verdoso) en los fotogramas de la cámara y, cuando acaba un punto,
- * dice en qué campo se ha parado. Regla: si la bola se para en tu campo, el punto es del otro equipo.
+ * Sigue la bola (amarillo verdoso) en los fotogramas de la cámara y avisa cuando se para
+ * dentro de la pista después de un punto jugado (la bola ha cruzado la red): ese es el final del punto.
  *
  * Trabaja sobre la imagen de color a media resolución (NV21), solo dentro de la pista marcada.
  * Descarta lo amarillo que lleva mucho rato quieto (carteles, bolas de repuesto en la valla).
@@ -17,12 +17,8 @@ class BallTracker {
     /** Una posición de la bola: tiempo del vídeo, punto de la imagen (0..1) y metros de pista. */
     class Obs(val video: Long, val nx: Float, val ny: Float, val cx: Float, val cy: Float, val moving: Boolean)
 
-    /**
-     * Resultado al final de un punto.
-     * @param half 0 = la bola se paró en el campo del fondo, 1 = en el campo cercano, -1 = no se sabe
-     * @param confidence 0..1
-     */
-    class Verdict(val half: Int, val confidence: Float, val reason: String)
+    /** Se llama (en el hilo de análisis) cuando la bola se para: inicio y fin del punto en ms del vídeo. */
+    @Volatile var onStop: ((startVideo: Long, endVideo: Long) -> Unit)? = null
 
     @Volatile var court: CourtModel? = null
         set(v) { synchronized(this) { field = v; mask = null; obs.clear(); track = null } }
@@ -45,11 +41,24 @@ class BallTracker {
     private var trackVideo = 0L
     private var havePrev = false
 
+    // Estado del punto en juego
+    private var rallyFrom = -1L        // primer movimiento de la bola
+    private var lastMoving = -1L
+    private var sawFar = false         // la bola ha estado en el campo del fondo…
+    private var sawNear = false        // …y en el cercano: ha cruzado la red
+    private var restSince = -1L
+    private var restAt: PointF? = null
+    private var cooldownUntil = -1L
+
     private class Blob(val x: Float, val y: Float, val area: Int, val moving: Boolean)
 
     @Synchronized
     fun reset() {
-        obs.clear(); track = null; lastSeen = null
+        obs.clear(); track = null; lastSeen = null; endRally()
+    }
+
+    private fun endRally() {
+        rallyFrom = -1; lastMoving = -1; sawFar = false; sawNear = false; restSince = -1; restAt = null
     }
 
     /**
@@ -122,6 +131,8 @@ class BallTracker {
         }
         if (best == null) {
             if (t != null && video - trackVideo > 1500) track = null
+            // Si deja de verse la bola mucho rato, el punto se da por perdido (lo cubre el detector de movimiento)
+            if (rallyFrom >= 0 && video - maxOf(lastMoving, trackVideo) > 6000) endRally()
             trim(video)
             return
         }
@@ -134,33 +145,45 @@ class BallTracker {
         lastSeen = up
         lastSeenAt = wall
         trim(video)
+        checkStop(video, cp, best.moving)
+    }
+
+    /**
+     * Punto en juego = la bola se mueve y pasa por los dos campos.
+     * Fin del punto = la bola queda quieta (menos de 0,5 m) dentro de la pista durante 1 s.
+     */
+    private fun checkStop(video: Long, cp: PointF, moving: Boolean) {
+        if (video < cooldownUntil) return
+        val inside = cp.x in -0.3f..CourtModel.WIDTH + 0.3f && cp.y in -0.3f..CourtModel.LENGTH + 0.3f
+        if (moving) {
+            if (rallyFrom < 0 || video - lastMoving > 6000) { endRally(); rallyFrom = video }
+            lastMoving = video
+            if (inside) {
+                if (cp.y < CourtModel.NET - 0.5f) sawFar = true
+                if (cp.y > CourtModel.NET + 0.5f) sawNear = true
+            }
+            restSince = -1
+            return
+        }
+        if (rallyFrom < 0 || !inside) { restSince = -1; return }
+        val r = restAt
+        if (restSince < 0 || r == null || hypot(r.x - cp.x, r.y - cp.y) > 0.5f) {
+            restSince = video
+            restAt = cp
+            return
+        }
+        if (video - restSince >= 1000) {
+            val crossed = sawFar && sawNear
+            val start = rallyFrom
+            val end = restSince
+            endRally()
+            cooldownUntil = video + 3000
+            if (crossed && end - start >= 3000) onStop?.invoke(start, end)
+        }
     }
 
     private fun trim(video: Long) {
         while (obs.isNotEmpty() && video - obs.peekFirst()!!.video > 30_000) obs.removeFirst()
-    }
-
-    /**
-     * ¿Dónde se paró la bola en el punto que va de [startVideo] a [endVideo] (fin = la pista se calma)?
-     */
-    @Synchronized
-    fun verdict(startVideo: Long, endVideo: Long): Verdict {
-        val from = maxOf(startVideo, endVideo - 4000)
-        val to = endVideo + 1500
-        val win = obs.filter { it.video in from..to }
-        if (win.size < 3) return Verdict(-1, 0f, "no se ha visto la bola")
-        val inside = win.filter { it.cx in -0.3f..10.3f && it.cy in -0.3f..20.3f }
-        if (inside.isEmpty()) return Verdict(-1, 0f, "la bola acabó fuera de la pista")
-        val f = inside.last()
-        if (abs(f.cy - CourtModel.NET) < 0.5f) return Verdict(-1, 0.2f, "la bola acabó junto a la red")
-        val half = if (f.cy < CourtModel.NET) 0 else 1
-        // Apoyos: posiciones cercanas en los 2 s anteriores (la bola rodando o parada en ese sitio)
-        val support = inside.count { f.video - it.video in 0..2000 && hypot(it.cx - f.cx, it.cy - f.cy) < 1.2f }
-        val lastFew = inside.takeLast(6)
-        val same = lastFew.count { (it.cy < CourtModel.NET) == (half == 0) }
-        var conf = (support / 5f).coerceAtMost(1f)
-        if (same < lastFew.size * 0.67f) conf *= 0.5f
-        return Verdict(half, conf, if (half == 0) "bola parada en el campo del fondo" else "bola parada en el campo cercano")
     }
 
     // ---------------------------------------------------------------- utilidades

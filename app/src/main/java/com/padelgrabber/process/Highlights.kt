@@ -63,6 +63,13 @@ object Highlights {
                 )
             )
         }
+        // Cada 5 puntos: los 7 últimos segundos del punto (hasta que se para la bola)
+        for (mk in m.markers.filter { it.type == Marker.REPLAY }) {
+            val e = (mk.tMs + 500).coerceAtMost(videoDurationMs)
+            val s = (e - 7000).coerceAtLeast(0)
+            inserts.add(Insert((mk.tMs + 1500).coerceAtMost(videoDurationMs),
+                Piece(s, e, Piece.REPLAY, "REPETICIÓN", "Punto ${mk.text}")))
+        }
         for (mk in m.markers.filter { it.type == Marker.REVIEW }) {
             val s = (mk.tMs - 13_000).coerceAtLeast(0)
             val e = (mk.tMs - 2500).coerceAtLeast(s + 3000)

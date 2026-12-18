@@ -20,6 +20,7 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.NumberPicker
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -146,14 +147,15 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
     private var lastServeVideo = -1L
     private var servesConfirmed = 0
     private var serveFlashUntil = 0L
-    // Marcador automático: la bola se para en un campo → punto para el otro
+    // Fin del punto cuando la bola se para; repetición cada 5 puntos; resultado del set a mano
     private val ball = BallTracker()
-    /** true si la pareja A está en el campo cercano a la cámara (cambia con cada cambio de lado). */
-    private var aNear = true
-    private val sideHistory = ArrayList<Boolean>()
-    private var lastAutoAt = 0L
-    private var lastAutoTeam = -1
     private var lastBallDrawAt = 0L
+    private var lastPointEndVideo = -1L
+    /** Puntos jugados desde que se apuntó (o se descartó) el último set: para no preguntar antes de tiempo. */
+    private var pointsSinceSet = 0
+    private var emptySince = -1L
+    private var setPromptShown = false
+    private lateinit var setPrompt: LinearLayout
     private lateinit var ballLabel: TextView
     private val thumbViews = HashMap<String, ImageView>()
     private val thumbShown = HashMap<String, JFrame>()
@@ -187,7 +189,8 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
         court = CourtModel.parse(prefs.courtCorners)
         serve = court?.let { ServeDetector(it) }
         ball.court = court
-        if (prefs.autoScoreBall) analyzer.minIntervalMs = 66L
+        ball.onStop = { s, e -> handler.post { onPointEnded(s, e, true) } }
+        if (prefs.ballPointEnd) analyzer.minIntervalMs = 66L
         analyzer.jpegEnabled = true // también hace falta para el videoarbitraje
         analyzer.poseEnabled = prefs.gestureReview
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -354,11 +357,31 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
         add(ctrl("Cámaras", 0xCC132B4A.toInt()) { toggleCams() })
         add(ctrl("Directo", 0xCC132B4A.toInt()) { showLiveInfo() })
         add(ctrl("Pista", 0xCC132B4A.toInt()) { calibrateCourt() })
-        add(ctrl("Lados", 0xCC132B4A.toInt()) { swapSides() })
+        add(ctrl("Set", 0xCC132B4A.toInt()) { askSetResult() })
         add(ctrl("Fin", 0xCC1D3A60.toInt()) { confirmStop() })
         root.addView(controls, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
             bottomMargin = dp(16)
         })
+
+        // Aviso de fin de set: pista vacía y sin movimiento
+        setPrompt = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = Ui.rounded(0xEE132B4A.toInt(), dp(14).toFloat())
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+            visibility = View.GONE
+            addView(TextView(this@RecordActivity).apply {
+                text = "¿Ha terminado el set?\nPista vacía y sin juego"
+                setTextColor(Ui.WHITE); typeface = Ui.BOLD; textSize = 17f; gravity = Gravity.CENTER
+            })
+            val buttons = LinearLayout(this@RecordActivity).apply { orientation = LinearLayout.HORIZONTAL }
+            buttons.addView(ctrl("Apuntar resultado", Ui.LIME, Ui.NAVY) { askSetResult() },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
+            buttons.addView(ctrl("Ahora no", 0xCC1D3A60.toInt()) { hideSetPrompt(true) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)).apply { leftMargin = dp(8) })
+            addView(buttons, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        }
+        root.addView(setPrompt, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
 
         // Botón de empezar
         startBtn = ctrl("Abriendo cámara…", Ui.LIME, Ui.NAVY) { startRecording() }
@@ -376,8 +399,9 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
     private fun updateButtons() {
         val recording = phase == Phase.PLAYING || phase == Phase.PAUSED
         startBtn.visibility = if (phase == Phase.READY) View.VISIBLE else View.GONE
-        btnA.visibility = if (recording) View.VISIBLE else View.GONE
-        btnB.visibility = if (recording) View.VISIBLE else View.GONE
+        val perPoint = recording && prefs.pointByPoint
+        btnA.visibility = if (perPoint) View.VISIBLE else View.GONE
+        btnB.visibility = if (perPoint) View.VISIBLE else View.GONE
         pauseBtn.text = if (phase == Phase.PAUSED) "Seguir" else "Pausa"
         controls.alpha = if (recording) 1f else 0.6f
     }
@@ -502,6 +526,7 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
         checkAutoPause(now)
         if (now > ballInfoUntil && ballLabel.text.isNotEmpty()) ballLabel.text = ""
         if (now - ball.lastSeenAt > 1500 && courtView.ball != null) courtView.ball = null
+        if (serve == null) checkSetBreak(now, null)
         if (motion.activeFor(now) >= 3000) serve?.arm()
         if (phase == Phase.READY && court == null && !courtView.isCalibrating) {
             statusLabel.text = "Pulsa «Pista» y marca las esquinas\npara confirmar cada saque"
@@ -550,14 +575,36 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
         showCortinilla("", "", 1300, Cortinilla.QUICK)
     }
 
-    /** El detector de movimiento dice que el juego se ha parado: fin de un punto. */
+    /** El detector de movimiento dice que el juego se ha parado. Si se está siguiendo la bola, manda la bola. */
     private fun onRallyDetected(startVideo: Long, endVideo: Long) {
+        if (ballActive()) return
+        onPointEnded(startVideo, endVideo, false)
+    }
+
+    /** ¿Se está viendo la bola? (pista marcada, opción activada y bola vista en el último minuto) */
+    private fun ballActive(): Boolean =
+        prefs.ballPointEnd && ball.court != null && SystemClock.uptimeMillis() - ball.lastSeenAt < 60_000
+
+    /** Fin de un punto: la bola se ha parado en la pista (o, sin bola, el juego se ha calmado). */
+    private fun onPointEnded(startVideo: Long, endVideo: Long, byBall: Boolean) {
         if (phase != Phase.PLAYING || review.isOpen) return
         if (endVideo <= lastPointVideo) return
+        // El mismo punto avisado dos veces
+        if (lastPointEndVideo >= 0 && startVideo < lastPointEndVideo - 1000 && endVideo - lastPointEndVideo < 8000) return
+        lastPointEndVideo = endVideo
         lastRallyStart = startVideo
         lastRallyEnd = endVideo
         rallyCount++
+        pointsSinceSet++
         match.markers.add(Marker(Marker.RALLY, endVideo, startVideo.toString()))
+        // Cada 5 puntos: repetición de los 7 últimos segundos en el vídeo final
+        val played = match.markers.count { it.type == Marker.RALLY }
+        if (played % 5 == 0) {
+            match.markers.add(Marker(Marker.REPLAY, endVideo, played.toString()))
+            ballInfo("🎬 Punto $played: tendrá repetición en el vídeo final", 4000)
+        } else if (byBall) {
+            ballInfo("● Fin del punto $played (bola parada)", 2500)
+        }
         save()
         serve?.arm()
         // Con la pista marcada, una sola cortinilla por saque (salvo que pase mucho rato)
@@ -565,16 +612,6 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
         val serveSeen = serve != null && servesConfirmed > 0
         val allowed = !serveSeen || lastServeAt > lastCortAt || now - lastCortAt > 25_000
         if (prefs.autoRally && allowed) pointCortinilla()
-        autoScore(startVideo, endVideo)
-    }
-
-    // ------------------------------------------------------------------ Marcador automático (bola)
-
-    private fun nearTeamName(): String = if (aNear) match.teamA else match.teamB
-
-    private fun swapSides() {
-        aNear = !aNear
-        ballInfo("Cerca de la cámara: ${nearTeamName()}", 3500)
     }
 
     private var ballInfoUntil = 0L
@@ -584,27 +621,84 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
         ballInfoUntil = SystemClock.uptimeMillis() + ms
     }
 
+    // ------------------------------------------------------------------ Resultado del set (a mano)
+
     /**
-     * Fin de punto detectado: miramos dónde se paró la bola. Si se paró en un campo,
-     * el punto es para la pareja del otro campo. Si no está claro, se pide que lo apunten.
+     * Pista vacía y sin movimiento un buen rato, después de haberse jugado un set entero (≥ 20 puntos):
+     * se ofrece apuntar el resultado del set.
      */
-    private fun autoScore(startVideo: Long, endVideo: Long) {
-        if (!prefs.autoScoreBall || court == null) return
-        if (lastPointVideo > startVideo) return            // ya lo apuntaron a mano
-        if (score.finished || phase != Phase.PLAYING) return
-        val v = ball.verdict(startVideo, endVideo)
-        if (v.half < 0 || v.confidence < 0.6f) {
-            ballInfo("¿De quién es el punto? Pulsa +1 (${v.reason})", 8000)
-            return
+    private fun checkSetBreak(now: Long, playersOnCourt: Int?) {
+        if (phase == Phase.READY || phase == Phase.FINISHED || score.finished) return
+        if (setPromptShown || pointsSinceSet < 20) return
+        val quiet = motion.quietFor(now) >= 20_000 || phase == Phase.PAUSED
+        val empty = playersOnCourt == null || playersOnCourt <= 1
+        if (!quiet || !empty) { emptySince = -1; return }
+        if (emptySince < 0) emptySince = now
+        val need = if (playersOnCourt == null) 25_000 else 15_000
+        if (now - emptySince >= need) showSetPrompt()
+    }
+
+    private fun showSetPrompt() {
+        setPromptShown = true
+        setPrompt.visibility = View.VISIBLE
+        previewView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+    }
+
+    private fun hideSetPrompt(later: Boolean) {
+        setPrompt.visibility = View.GONE
+        emptySince = -1
+        // «Ahora no»: se vuelve a ofrecer tras unos cuantos puntos más
+        if (later) { pointsSinceSet = 12; setPromptShown = false }
+    }
+
+    private fun picker(max: Int): NumberPicker = NumberPicker(this).apply {
+        minValue = 0; maxValue = max; wrapSelectorWheel = false
+    }
+
+    /** Ventana para apuntar los juegos de cada pareja en el set que acaba de terminar. */
+    private fun askSetResult() {
+        if (phase == Phase.READY) { Ui.toast(this, "Primero pulsa «Empezar a grabar»"); return }
+        if (phase == Phase.FINISHED || score.finished) return
+        val st = score
+        val superTb = st.superTb
+        val max = if (superTb) 30 else 7
+        val pa = picker(max)
+        val pb = picker(max)
+        if (!superTb && (st.gamesA > 0 || st.gamesB > 0)) { pa.value = st.gamesA; pb.value = st.gamesB }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(8), dp(16), dp(8))
         }
-        // half 0 = se paró en el campo del fondo → gana la pareja de cerca
-        val winnerNear = v.half == 0
-        val team = if (winnerNear == aNear) 0 else 1
-        addPoint(team, auto = true)
-        lastAutoAt = SystemClock.uptimeMillis()
-        lastAutoTeam = team
-        val name = if (team == 0) match.teamA else match.teamB
-        ballInfo("⚡ Punto para $name (${v.reason}) · ↶ si no es así", 6000)
+        fun col(name: String, p: NumberPicker) = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(TextView(this@RecordActivity).apply { text = name; textSize = 16f; typeface = Ui.BOLD; gravity = Gravity.CENTER })
+            addView(p)
+        }
+        row.addView(col(match.teamA, pa), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(col(match.teamB, pb), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        AlertDialog.Builder(this)
+            .setTitle(if (superTb) "Super tie-break: puntos" else "Resultado del set ${st.currentSet}")
+            .setView(row)
+            .setPositiveButton("Guardar") { _, _ -> saveSet(pa.value, pb.value) }
+            .setNegativeButton("Ahora no") { _, _ -> hideSetPrompt(true) }
+            .show()
+    }
+
+    private fun saveSet(a: Int, b: Int) {
+        if (a == b) { Ui.toast(this, "El set no puede acabar en empate"); askSetResult(); return }
+        val before = score
+        val out = engine.manualSet(before, a, b)
+        history.add(before)
+        score = out.state
+        match.markers.add(Marker(Marker.SET, clock.now(SystemClock.uptimeMillis()), "$a-$b"))
+        hideSetPrompt(false)
+        pointsSinceSet = 0
+        setPromptShown = false
+        handleFlags(out.flags)
+        save()
+        updateRender()
     }
 
     // ------------------------------------------------------------------ Saque (4 jugadores)
@@ -675,6 +769,9 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
         val confirmed = sd.onDetections(now, pts, quiet)
         courtView.formation = sd.formationNow
         if (confirmed && phase == Phase.PLAYING) onServeDetected()
+        val onCourt = court?.let { c -> pts.count { c.quadrant(c.toCourt(it.x, it.y)) >= 0 } }
+        checkSetBreak(now, onCourt)
+        if (setPrompt.visibility == View.VISIBLE && (onCourt ?: 0) >= 3 && motion.activeFor(now) > 3000) hideSetPrompt(true)
     }
 
     /** Cuatro jugadores en su sitio: saque de un punto nuevo. Antes tiene que haber cortinilla. */
@@ -710,9 +807,6 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
             return
         }
         phase = Phase.PLAYING
-        if (prefs.autoScoreBall && court != null) {
-            ballInfo("Marcador automático · cerca de la cámara: ${nearTeamName()}\nSi no es así, pulsa «Lados»", 7000)
-        }
         match.status = Match.STATUS_RECORDING
         match.videoFile = VIDEO_NAME
         save()
@@ -783,6 +877,7 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
             .setTitle("¿Terminar la grabación?")
             .setMessage("Se guardará el vídeo y se crearán el resumen y las repeticiones.")
             .setPositiveButton("Terminar") { _, _ -> finishRecording() }
+            .setNeutralButton("Apuntar set") { _, _ -> askSetResult() }
             .setNegativeButton("Seguir grabando", null)
             .show()
     }
@@ -843,20 +938,9 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
         return super.onKeyDown(keyCode, event)
     }
 
-    private fun addPoint(team: Int, auto: Boolean = false) {
+    private fun addPoint(team: Int) {
         if (phase == Phase.READY) { Ui.toast(this, "Primero pulsa «Empezar a grabar»"); return }
         if (phase == Phase.FINISHED || score.finished) return
-        // Corrección del marcador automático: pulsar el otro equipo justo después lo cambia
-        if (!auto && lastAutoTeam >= 0 && SystemClock.uptimeMillis() - lastAutoAt < 12_000) {
-            val prevAuto = lastAutoTeam
-            lastAutoTeam = -1
-            if (prevAuto == team) {
-                ballInfo("Ese punto ya estaba apuntado solo", 3000)
-                return
-            }
-            undo()
-            ballInfo("Corregido: punto para ${if (team == 0) match.teamA else match.teamB}", 3000)
-        }
         if (review.isOpen) review.hide()
         if (phase == Phase.PAUSED) resumeRecording()
         pendingPause?.let { handler.removeCallbacks(it) }
@@ -873,8 +957,6 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
         val before = score
         val out = engine.point(before, team)
         history.add(before)
-        sideHistory.add(aNear)
-        if (Ev.has(out.flags, Ev.SIDE_CHANGE)) aNear = !aNear
         score = out.state
         val (pa, pb) = engine.pointLabels(out.state)
         val label = if (Ev.has(out.flags, Ev.GAME)) scoreLine() else "${scoreLine()}  $pa-$pb"
@@ -952,8 +1034,6 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
         pendingPause = null
         if (phase == Phase.FINISHED) return
         score = history.removeAt(history.size - 1)
-        if (sideHistory.isNotEmpty()) aNear = sideHistory.removeAt(sideHistory.size - 1)
-        lastAutoTeam = -1
         if (match.points.isNotEmpty()) match.points.removeAt(match.points.size - 1)
         lastPointVideo = match.points.lastOrNull()?.tMs ?: 0
         cortinilla = null
@@ -1054,7 +1134,7 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
     }
 
     override fun onFrame(nv21: ByteArray, width: Int, height: Int, rotation: Int, wallMs: Long) {
-        if (!prefs.autoScoreBall || ball.court == null || phase != Phase.PLAYING) return
+        if (!prefs.ballPointEnd || ball.court == null || phase != Phase.PLAYING) return
         ball.process(nv21, width, height, rotation, clock.now(wallMs), wallMs)
         if (wallMs - lastBallDrawAt > 100 && ball.lastSeenAt == wallMs) {
             lastBallDrawAt = wallMs
