@@ -872,19 +872,27 @@ class ClubActivity : ComponentActivity() {
         bg({
             val m = ClubApi.first("monederos?select=saldo&user_id=eq.${ClubApi.q(uid)}")
             val movs = objs(ClubApi.list("movimientos?select=importe,saldo_despues,tipo,concepto,creado&user_id=eq.${ClubApi.q(uid)}&order=creado.desc&limit=60"))
-            Pair(m?.optDouble("saldo") ?: 0.0, movs)
-        }, failScreen("Saldo y bonos")) { (saldo, movs) ->
+            val pend = try {
+                objs(ClubApi.list("recargas_app?select=importe,metodo,creado&user_id=eq.${ClubApi.q(uid)}&estado=eq.pendiente&order=creado.desc"))
+            } catch (_: Exception) { emptyList() }
+            Triple(m?.optDouble("saldo") ?: 0.0, movs, pend)
+        }, failScreen("Saldo y bonos")) { (saldo, movs, pend) ->
             screen {
                 title("Saldo y bonos")
                 card {
                     text("Tu saldo", 14f, Ui.GREY)
                     text(Fmt.euros(saldo), 34f, if (saldo < 0) 0xFFFF7A6B.toInt() else Ui.LIME, bold = true)
-                    text("Para recargar, paga en recepción y te lo cargan al momento.", 13f, Ui.GREY)
                     row {
-                        chip("Recargar con tarjeta", primary = true) { PagosDemo.pagar(this@ClubActivity, "Recarga de monedero", null) }
+                        chip("Recargar saldo", primary = true) { recargar() }
                         chip("Mis bonos y cuota") { section = BONOS; show() }
                     }
-                    text("El pago con tarjeta es de ejemplo: aún no hay pasarela.", 12f, 0xFFFFD60A.toInt())
+                    text("Aún no hay pasarela de pago: el pago es de prueba y el club confirma la recarga.", 12f, 0xFFFFD60A.toInt())
+                }
+                if (pend.isNotEmpty()) {
+                    title("Recargas pendientes", 18f)
+                    for (r in pend) {
+                        label("⏳ ${Fmt.euros(r.optDouble("importe"))} · ${metodoTxt(r.optString("metodo"))} · ${Fmt.full(Fmt.parse(r.getString("creado")))} · esperando al club", 14f, 0xFFFFD60A.toInt())
+                    }
                 }
                 title("Movimientos", 18f)
                 if (movs.isEmpty()) label("Todavía no hay movimientos.")
@@ -953,6 +961,44 @@ class ClubActivity : ComponentActivity() {
                 label("También puedes pagarlos en recepción. El pago con tarjeta es de ejemplo: aún no hay pasarela.", 13f, Ui.GREY)
             }
         }
+    }
+
+    private fun metodoTxt(m: String) = when (m) {
+        "bizum" -> "Bizum"; "google_pay" -> "Google Pay"; "recepcion" -> "en recepción"; else -> "tarjeta"
+    }
+
+    /** Recargar el monedero desde la app: importe y forma de pago. El club la confirma (o se carga al momento en modo pruebas). */
+    private fun recargar() {
+        val col = ClubDialogs.column(this)
+        val warn = TextView(this)
+        warn.text = "Aún no hay pasarela de pago: no se cobra nada de verdad. Según cómo lo tenga el club, la recarga se carga al momento o queda pendiente hasta que el club la confirme."
+        warn.setTextColor(0xFFFFD60A.toInt())
+        warn.textSize = 13f
+        col.addView(warn)
+        val amounts = listOf(10.0, 20.0, 50.0, 100.0)
+        val imp = ClubDialogs.radios(this, col, amounts.map { Fmt.euros(it) } + "Otro", selected = 1, horizontal = true)
+        val other = ClubDialogs.field(this, col, "Otro importe (5 € a 500 €)", "", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
+        val metodos = listOf("tarjeta", "bizum", "google_pay", "recepcion")
+        val met = ClubDialogs.radios(this, col, listOf("Tarjeta", "Bizum", "Google Pay", "Pagaré en recepción"))
+        AlertDialog.Builder(this).setTitle("Recargar saldo").setView(ClubDialogs.scroll(this, col))
+            .setPositiveButton("Recargar") { _, _ ->
+                val i = ClubDialogs.index(imp)
+                val v = if (i < amounts.size) amounts[i] else other.text.toString().replace(',', '.').toDoubleOrNull() ?: 0.0
+                if (v < 5 || v > 500) { Ui.toast(this, "La recarga tiene que ser de 5 € a 500 €"); return@setPositiveButton }
+                val m = metodos[ClubDialogs.index(met)]
+                bg({ JSONObject(ClubApi.rpc("solicitar_recarga", JSONObject().put("p_importe", v).put("p_metodo", m))) }) { r ->
+                    val ok = r.optString("estado") == "aprobada"
+                    AlertDialog.Builder(this)
+                        .setTitle(if (ok) "✓ Saldo recargado" else "Recarga pedida")
+                        .setMessage(
+                            if (ok) "Se han cargado ${Fmt.euros(v)}. Tu saldo ahora es ${Fmt.euros(r.optDouble("saldo"))}.\n\n(Pago de prueba: no se ha cobrado nada.)"
+                            else "Has pedido recargar ${Fmt.euros(v)} (${metodoTxt(m)}). El club la confirmará y te llegará un mensaje cuando esté cargada." +
+                                if (m == "recepcion") "\n\nPágala en recepción." else ""
+                        )
+                        .setPositiveButton("Vale") { _, _ -> show() }.show()
+                }
+            }
+            .setNegativeButton("Cancelar", null).show()
     }
 
     private fun buy(fn: String, param: String, id: String, name: String) {

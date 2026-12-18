@@ -1922,3 +1922,109 @@ grant execute on function public.crear_entrenamiento(uuid, timestamptz, uuid, in
 
 -- Que la API vea al momento las funciones nuevas
 notify pgrst, 'reload schema';
+
+-- ================================================================ RECARGAS DE SALDO DESDE LA APP
+-- El jugador pide recargar desde la app. Según el club:
+--   aprobar  → queda pendiente y el club la aprueba (al cobrarla en recepción o comprobar el pago)
+--   directa  → se carga al momento (modo pruebas: aún no hay pasarela, no se cobra nada)
+--   no       → no se puede recargar desde la app
+alter table public.clubs add column if not exists recargas_app text not null default 'aprobar';
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'clubs_recargas_app_chk') then
+    alter table public.clubs add constraint clubs_recargas_app_chk check (recargas_app in ('aprobar', 'directa', 'no'));
+  end if;
+end $$;
+
+create table if not exists public.recargas_app (
+  id           uuid primary key default gen_random_uuid(),
+  club_id      uuid not null references public.clubs(id) on delete cascade,
+  user_id      uuid not null references public.profiles(id) on delete cascade,
+  importe      numeric(10,2) not null check (importe > 0),
+  metodo       text not null default 'tarjeta',
+  estado       text not null default 'pendiente' check (estado in ('pendiente', 'aprobada', 'rechazada')),
+  nota         text,
+  creado       timestamptz not null default now(),
+  resuelto     timestamptz,
+  resuelto_por uuid references public.profiles(id) on delete set null
+);
+create index if not exists recargas_app_club_idx on public.recargas_app (club_id, estado, creado desc);
+alter table public.recargas_app enable row level security;
+drop policy if exists recargas_app_ver on public.recargas_app;
+create policy recargas_app_ver on public.recargas_app for select
+  using (user_id = auth.uid() or public.es_staff(club_id));
+grant select on public.recargas_app to authenticated;
+
+create or replace function public._metodo_recarga(m text) returns text
+language sql immutable as $$
+  select case m when 'tarjeta' then 'tarjeta' when 'bizum' then 'Bizum' when 'google_pay' then 'Google Pay'
+                when 'recepcion' then 'en recepción' else m end
+$$;
+
+create or replace function public.solicitar_recarga(p_importe numeric, p_metodo text default 'tarjeta')
+returns json language plpgsql security definer set search_path = public as $$
+declare
+  u uuid := auth.uid();
+  c uuid;
+  cl public.clubs;
+  m text := coalesce(nullif(p_metodo, ''), 'tarjeta');
+  s numeric;
+  nid uuid;
+  nombre text;
+begin
+  if u is null then raise exception 'Entra con tu cuenta para recargar'; end if;
+  select club_id, p.nombre into c, nombre from public.profiles p where p.id = u;
+  select * into cl from public.clubs where id = c;
+  if not found then raise exception 'No perteneces a ningún club'; end if;
+  if p_importe is null or p_importe < 5 or p_importe > 500 then raise exception 'La recarga tiene que ser de 5 € a 500 €'; end if;
+  if m not in ('tarjeta', 'bizum', 'google_pay', 'recepcion') then m := 'tarjeta'; end if;
+  if cl.recargas_app = 'no' then raise exception 'El club no permite recargar desde la app: paga en recepción'; end if;
+  if (select count(*) from public.recargas_app where user_id = u and estado = 'pendiente') >= 3 then
+    raise exception 'Ya tienes 3 recargas pendientes: espera a que el club las confirme';
+  end if;
+
+  if cl.recargas_app = 'directa' and m <> 'recepcion' then
+    s := public._mover_saldo(u, c, round(p_importe, 2), 'recarga',
+                             'Recarga desde la app (' || public._metodo_recarga(m) || ', pago de prueba)', null, true);
+    insert into public.recargas_app (club_id, user_id, importe, metodo, estado, resuelto)
+    values (c, u, round(p_importe, 2), m, 'aprobada', now());
+    return json_build_object('estado', 'aprobada', 'saldo', s);
+  end if;
+
+  insert into public.recargas_app (club_id, user_id, importe, metodo)
+  values (c, u, round(p_importe, 2), m) returning id into nid;
+  perform public._avisar(c, u, null, 'Recarga de saldo',
+    coalesce(nombre, 'Un jugador') || ' quiere recargar ' || to_char(round(p_importe, 2), 'FM999990.00') || ' € (' ||
+    public._metodo_recarga(m) || '). Apruébala en el MASTER: Pagos.');
+  select saldo into s from public.monederos where user_id = u and club_id = c;
+  return json_build_object('estado', 'pendiente', 'saldo', coalesce(s, 0), 'id', nid);
+end $$;
+
+create or replace function public.resolver_recarga(p_id uuid, p_aprobar boolean, p_nota text default null)
+returns numeric language plpgsql security definer set search_path = public as $$
+declare r public.recargas_app; s numeric;
+begin
+  select * into r from public.recargas_app where id = p_id for update;
+  if not found then raise exception 'No existe esa recarga'; end if;
+  if not public.es_staff(r.club_id) then raise exception 'Solo el club puede aprobar recargas'; end if;
+  if r.estado <> 'pendiente' then raise exception 'Esa recarga ya está resuelta'; end if;
+  if p_aprobar then
+    s := public._mover_saldo(r.user_id, r.club_id, r.importe, 'recarga',
+                             'Recarga desde la app (' || public._metodo_recarga(r.metodo) || ')', null, true);
+    update public.recargas_app set estado = 'aprobada', resuelto = now(), resuelto_por = auth.uid(), nota = nullif(p_nota, '') where id = p_id;
+    perform public._avisar(r.club_id, auth.uid(), r.user_id, 'Recarga hecha',
+      'Te hemos cargado ' || to_char(r.importe, 'FM999990.00') || ' €. Tu saldo ahora es ' || to_char(s, 'FM999990.00') || ' €.');
+  else
+    update public.recargas_app set estado = 'rechazada', resuelto = now(), resuelto_por = auth.uid(), nota = nullif(p_nota, '') where id = p_id;
+    perform public._avisar(r.club_id, auth.uid(), r.user_id, 'Recarga no aprobada',
+      'Tu recarga de ' || to_char(r.importe, 'FM999990.00') || ' € no se ha aprobado.' || coalesce(' Motivo: ' || nullif(p_nota, ''), ''));
+    select saldo into s from public.monederos where user_id = r.user_id and club_id = r.club_id;
+  end if;
+  return coalesce(s, 0);
+end $$;
+
+revoke execute on function public.solicitar_recarga(numeric, text) from public, anon;
+revoke execute on function public.resolver_recarga(uuid, boolean, text) from public, anon;
+grant execute on function public.solicitar_recarga(numeric, text) to authenticated;
+grant execute on function public.resolver_recarga(uuid, boolean, text) to authenticated;
+
+notify pgrst, 'reload schema';

@@ -803,13 +803,16 @@
       sb.from('bonos_usuario').select('nombre,sesiones,restantes,caduca').eq('user_id', uid).order('caduca', { ascending: false }).then(q),
       sb.from('cuotas_usuario').select('nombre,desde,hasta').eq('user_id', uid).order('hasta', { ascending: false }).limit(12).then(q),
       sb.from('bonos').select('id,nombre,sesiones,precio,validez_dias').eq('club_id', club.id).eq('activo', true).order('precio').then(q),
-      sb.from('cuotas').select('id,nombre,importe,meses').eq('club_id', club.id).eq('activo', true).order('meses').then(q)
+      sb.from('cuotas').select('id,nombre,importe,meses').eq('club_id', club.id).eq('activo', true).order('meses').then(q),
+      sb.from('recargas_app').select('importe,metodo,creado').eq('user_id', uid).eq('estado', 'pendiente').order('creado', { ascending: false }).then(q).catch(function () { return []; })
     ]).then(function (r) {
       var s = r[0] ? Number(r[0].saldo) : 0, t = today();
       var activos = r[2].filter(function (b) { return b.restantes > 0 && b.caduca >= t; }), cuota = r[3].find(function (c) { return c.hasta >= t; });
       app.innerHTML = '<h1>Saldo y bonos</h1><div class="card"><div class="muted">Tu saldo</div><div class="big ' + (s < 0 ? 'neg' : 'lime') + '">' + eur(s) + '</div>' +
-        '<p class="muted">Para recargar, paga en recepción y te lo cargan al momento.</p><button class="chip prim" data-card="Recarga de monedero">Recargar con tarjeta</button>' +
-        '<p class="demo">El pago con tarjeta es de ejemplo: aún no hay pasarela.</p></div>' +
+        '<button class="chip prim" id="recg">Recargar saldo</button>' +
+        '<p class="demo">Aún no hay pasarela de pago: el pago es de prueba y el club confirma la recarga.</p></div>' +
+        (r[6].length ? '<h2>Recargas pendientes</h2>' + r[6].map(function (x) {
+          return '<p style="color:#FFD60A">⏳ ' + eur(x.importe) + ' · ' + metodoTxt(x.metodo) + ' · ' + fdt(x.creado) + ' · esperando al club</p>'; }).join('') : '') +
         '<h2>Mis bonos</h2>' + (activos.length ? activos.map(function (b) { return '<div class="card"><b>' + esc(b.nombre) + '</b><p class="lime">Te quedan ' + b.restantes + ' de ' + b.sesiones + ' · caduca el ' + b.caduca + '</p></div>'; }).join('') : '<p class="muted">No tienes bonos activos.</p>') +
         '<h2>Mi cuota de socio</h2>' + (cuota ? '<div class="card"><b class="lime">Socio · ' + esc(cuota.nombre) + '</b><p>Pagada hasta el ' + cuota.hasta + '</p></div>' : '<p class="muted">No eres socio ahora mismo. Los socios pagan menos por pista.</p>') +
         (r[4].length ? '<h2>Comprar un bono</h2>' : '') + r[4].map(function (b) {
@@ -825,6 +828,7 @@
         '<h2>Movimientos</h2>' + (r[1].length ? '<div class="card">' + r[1].map(function (m) {
           return '<div class="mov"><span>' + esc(m.concepto || m.tipo) + '<br><span class="muted">' + fdt(m.creado) + '</span></span><b class="' + (m.importe >= 0 ? 'lime' : '') + '">' + (m.importe > 0 ? '+' : '') + eur(m.importe) + '</b></div>';
         }).join('') + '</div>' : '<p class="muted">Todavía no hay movimientos.</p>');
+      $('recg').onclick = recargar;
       app.onclick = function (e) {
         var b = e.target.closest('[data-buy]');
         if (b) { if (confirm(b.dataset.n + ': se cobrará de tu monedero.')) { var p = {}; p[b.dataset.k] = b.dataset.id; rpc(b.dataset.buy, p).then(function () { toast('¡Hecho!'); go('saldo'); }).catch(fail); } return; }
@@ -832,6 +836,31 @@
       };
     });
   }
+  function metodoTxt(m) { return { bizum: 'Bizum', google_pay: 'Google Pay', recepcion: 'en recepción' }[m] || 'tarjeta'; }
+
+  // Recargar el monedero desde la app: el club la confirma (o se carga al momento si el club lo tiene en modo pruebas)
+  function recargar() {
+    sheet('<h2>Recargar saldo</h2><p class="demo">Aún no hay pasarela de pago: no se cobra nada de verdad. Según cómo lo tenga el club, la recarga se carga al momento o queda pendiente hasta que el club la confirme.</p>' +
+      '<label>Importe</label>' + [10, 20, 50, 100].map(function (v, i) { return opt('ri', String(v), eur(v), i === 1); }).join('') + opt('ri', 'otro', 'Otro', false) +
+      '<input id="rio" type="number" step="0.01" min="5" max="500" placeholder="Otro importe (5 € a 500 €)">' +
+      '<label>Forma de pago</label>' + opt('rm', 'tarjeta', 'Tarjeta', true) + opt('rm', 'bizum', 'Bizum', false) + opt('rm', 'google_pay', 'Google Pay', false) + opt('rm', 'recepcion', 'Pagaré en recepción', false) +
+      '<button class="btn prim block" id="rok">Recargar</button><button class="btn block" id="rx">Cancelar</button>');
+    $('rx').onclick = close;
+    $('rio').oninput = function () { var o = document.querySelector('input[name="ri"][value="otro"]'); if (o) o.checked = true; };
+    $('rok').onclick = function () {
+      var r = radio('ri'), v = r === 'otro' ? parseFloat(String(val('rio')).replace(',', '.')) : parseFloat(r), m = radio('rm') || 'tarjeta';
+      if (!(v >= 5 && v <= 500)) { toast('La recarga tiene que ser de 5 € a 500 €', true); return; }
+      this.disabled = true; this.textContent = 'Enviando…';
+      rpc('solicitar_recarga', { p_importe: v, p_metodo: m }).then(function (res) {
+        var ok = res && res.estado === 'aprobada';
+        sheet(ok
+          ? '<h2>✓ Saldo recargado</h2><p>Se han cargado ' + eur(v) + '. Tu saldo ahora es <b class="lime">' + eur(res.saldo) + '</b>.</p><p class="muted">Pago de prueba: no se ha cobrado nada.</p><button class="btn prim block" id="rv">Vale</button>'
+          : '<h2>Recarga pedida</h2><p>Has pedido recargar ' + eur(v) + ' (' + metodoTxt(m) + '). El club la confirmará y te llegará un mensaje cuando esté cargada.</p>' + (m === 'recepcion' ? '<p>Págala en recepción.</p>' : '') + '<button class="btn prim block" id="rv">Vale</button>');
+        $('rv').onclick = function () { close(); go('saldo'); };
+      }).catch(function (e) { close(); fail(e); });
+    };
+  }
+
   function demoPago(concepto, importe) {
     sheet('<h2>Pagar</h2><p class="demo">MODO EJEMPLO · aún no hay pasarela de pago, no se cobra nada</p><p>' + esc(concepto) + '</p>' +
       '<label>Importe</label><input id="di" type="number" step="0.01" value="' + (importe || 20) + '"' + (importe ? ' disabled' : '') + '>' +

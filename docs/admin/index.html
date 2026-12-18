@@ -96,7 +96,7 @@
   var me = null, club = null, tab = 'inicio';
   var TABS = [
     ['inicio', 'Inicio'], ['reservas', 'Planificación'], ['partidas', 'Partidas'], ['clasif', 'Clasificación'], ['entrenos', 'Entrenamientos'], ['suscripciones', 'Suscripciones'], ['domotica', 'Domótica'], ['abiertas', 'Partidas abiertas'],
-    ['socios', 'Clientes'], ['economia', 'Economía'], ['pagos', 'Pagos (ejemplo)'], ['mensajes', 'Mensajería'],
+    ['socios', 'Clientes'], ['economia', 'Economía'], ['pagos', 'Pagos y recargas'], ['mensajes', 'Mensajería'],
     ['correos', 'Correos'], ['multimedia', 'Multimedia'], ['noticias', 'Noticias'], ['promos', 'Promociones'],
     ['catalogo', 'Pistas y precios'], ['club', 'Club']
   ];
@@ -893,12 +893,13 @@
       sb.from('mensajes').select('*').eq('club_id', club.id).is('para', null).eq('a_todos', false).gte('creado', week).order('creado', { ascending: false }).then(q),
       loadPlayers(true), loadPistas(),
       sb.from('resultados').select('reserva_id').eq('club_id', club.id).eq('estado', 'pendiente').then(q).catch(function () { return []; }),
-      loadMonitores().catch(function () { return []; }), loadMaquinas().catch(function () { return []; })
+      loadMonitores().catch(function () { return []; }), loadMaquinas().catch(function () { return []; }),
+      sb.from('recargas_app').select('id').eq('club_id', club.id).eq('estado', 'pendiente').then(q).catch(function () { return []; })
     ]).then(function (r) {
       var res = r[0] || {}, hoy = r[1], open = r[2].filter(function (b) { return b.reserva_jugadores.length < b.plazas; }), msgs = r[3];
       var nuevos = players.filter(function (p) { return p.creado && p.creado >= week; });
       var ICON = { reservas: ['📅', 'Pistas del día'], partidas: ['🎾', 'Histórico completo'], clasif: ['🏆', 'Ligas, puntos y resultados'], entrenos: ['🧑‍🏫', 'Monitores, máquinas y clases'], suscripciones: ['⭐', 'Multimedia y Entrenamientos'], domotica: ['💡', 'Luces, cámaras, puerta y monitor'], abiertas: ['🙋', 'Con plazas libres'], socios: ['👥', 'Fichas y datos'],
-        economia: ['💶', 'Caja y resumen'], pagos: ['💳', 'Cobros (ejemplo)'], mensajes: ['✉️', 'A uno o a todos'], correos: ['📧', 'Listas de correo'],
+        economia: ['💶', 'Caja y resumen'], pagos: ['💳', 'Recargas de la app'], mensajes: ['✉️', 'A uno o a todos'], correos: ['📧', 'Listas de correo'],
         multimedia: ['🎬', 'Vídeos del club'], noticias: ['📰', 'Para los jugadores'], promos: ['🏷️', 'Ofertas y códigos'], catalogo: ['⚙️', 'Tarifas, bonos, cuotas'], club: ['🏟️', 'Horario y normas'] };
       var launch = '<div class="launch" id="launch">' + TABS.filter(function (t) { return t[0] !== 'inicio' && (isAdmin() || ['catalogo', 'club'].indexOf(t[0]) < 0); }).map(function (t) {
         var ic = ICON[t[0]] || ['•', ''];
@@ -910,7 +911,8 @@
         '<div class="card"><div class="muted">Clientes</div><div class="big">' + players.length + '</div><div class="muted">' + nuevos.length + ' nuevos esta semana</div></div>' +
         '<div class="card"><div class="muted">Deuda</div><div class="big ' + (res.deuda > 0 ? 'neg' : '') + '">' + eur(res.deuda) + '</div><div class="muted">' + (res.en_negativo || 0) + ' clientes</div></div>' +
         '<div class="card"><div class="muted">Partidas con huecos</div><div class="big">' + open.length + '</div></div>' +
-        '<div class="card" data-go="clasif" style="cursor:pointer"><div class="muted">Resultados por confirmar</div><div class="big">' + (r[6] || []).length + '</div></div></div>' +
+        '<div class="card" data-go="clasif" style="cursor:pointer"><div class="muted">Resultados por confirmar</div><div class="big">' + (r[6] || []).length + '</div></div>' +
+        '<div class="card" data-go="pagos" style="cursor:pointer"><div class="muted">Recargas por aprobar</div><div class="big' + ((r[9] || []).length ? ' neg' : '') + '">' + (r[9] || []).length + '</div></div></div>' +
         '<div class="grid2"><div class="card"><h3 style="margin-top:0">Hoy en pista</h3>' + (hoy.length ? '<table>' + hoy.map(function (b) {
           return '<tr class="click" data-r="' + b.id + '"><td>' + fhour(b.inicio) + '</td><td>' + esc(b.pistas ? b.pistas.nombre : '') + '</td><td>' +
             esc(slotWho(b)) + '</td><td>' + (b.tipo === 'bloqueo' ? '' : b.reserva_jugadores.length + '/' + b.plazas) + '</td></tr>'; }).join('') + '</table>' : '<p class="muted">Nada reservado hoy.</p>') + '</div>' +
@@ -1399,7 +1401,28 @@
     ];
     var col = { Aprobado: 'pos', Pendiente: 'muted', Rechazado: 'neg', Devuelto: 'muted' };
     var ok = list.filter(function (p) { return p[5] === 'Aprobado'; });
-    app.innerHTML = '<h2>Pagos</h2>' +
+    return Promise.all([
+      sb.from('recargas_app').select('*').eq('club_id', club.id).order('creado', { ascending: false }).limit(60).then(q).catch(function () { return []; }),
+      loadPlayers()
+    ]).then(function (rr) {
+    var rec = rr[0], nom = {};
+    (players || []).forEach(function (p) { nom[p.id] = p.nombre; });
+    var MET = { tarjeta: 'Tarjeta', bizum: 'Bizum', google_pay: 'Google Pay', recepcion: 'En recepción' };
+    var pend = rec.filter(function (x) { return x.estado === 'pendiente'; }), hechas = rec.filter(function (x) { return x.estado !== 'pendiente'; });
+    var modo = club.recargas_app || 'aprobar';
+    var recHtml = '<div class="card"><h3 style="margin-top:0">Recargas de saldo desde la app</h3>' +
+      '<label>Cuando un jugador recarga desde la app…</label><select id="rmodo">' +
+      [['aprobar', 'Queda pendiente y la apruebo yo (recomendado)'], ['directa', 'Se carga al momento (modo pruebas, no se cobra nada)'], ['no', 'No se puede recargar desde la app']].map(function (o) {
+        return '<option value="' + o[0] + '"' + (o[0] === modo ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>' +
+      '<h3>Pendientes (' + pend.length + ')</h3>' + (pend.length ? '<table><tr><th>Fecha</th><th>Cliente</th><th>Importe</th><th>Pago</th><th></th></tr>' + pend.map(function (x) {
+        return '<tr><td class="muted">' + fdt(x.creado) + '</td><td>' + esc(nom[x.user_id] || '—') + '</td><td><b>' + eur(x.importe) + '</b></td><td>' + esc(MET[x.metodo] || x.metodo) +
+          '</td><td><button class="btn lime" data-ok="' + x.id + '">Aprobar y cargar</button> <button class="btn" data-no="' + x.id + '">Rechazar</button></td></tr>'; }).join('') + '</table>'
+        : '<p class="muted">No hay recargas pendientes.</p>') +
+      (hechas.length ? '<h3>Últimas resueltas</h3><table>' + hechas.slice(0, 15).map(function (x) {
+        return '<tr><td class="muted">' + fdt(x.creado) + '</td><td>' + esc(nom[x.user_id] || '—') + '</td><td>' + eur(x.importe) + '</td><td>' + esc(MET[x.metodo] || x.metodo) +
+          '</td><td class="' + (x.estado === 'aprobada' ? 'pos' : 'neg') + '">' + (x.estado === 'aprobada' ? 'Cargada' : 'Rechazada') + (x.nota ? ' · ' + esc(x.nota) : '') + '</td></tr>'; }).join('') + '</table>' : '') +
+      '</div>';
+    app.innerHTML = '<h2>Pagos</h2>' + recHtml +
       '<div class="card"><b style="color:#FFD60A">MODO EJEMPLO · aún no hay pasarela de pago, no se cobra nada.</b>' +
       '<p class="muted">Así se verán los cobros con tarjeta, Bizum o Google Pay cuando el club conecte una pasarela (Stripe, Redsys…). Los datos son inventados.</p></div>' +
       '<div class="grid2"><div class="card"><div class="muted">Cobrado (ejemplo)</div><div class="big pos">' + eur(ok.reduce(function (a, p) { return a + p[3]; }, 0)) + '</div></div>' +
@@ -1411,6 +1434,20 @@
           '</td><td class="' + col[p[5]] + '">' + p[5] + '</td></tr>';
       }).join('') + '</table></div>';
     document.getElementById('pgs').onclick = function () { demoPago('Cobro de prueba'); };
+    document.getElementById('rmodo').onchange = function () {
+      var v = this.value;
+      sb.from('clubs').update({ recargas_app: v }).eq('id', club.id).select().single().then(q).then(function (n) { club = n; toast('Guardado'); }).catch(fail);
+    };
+    app.onclick = function (ev) {
+      var a = ev.target.closest('[data-ok]'), b = ev.target.closest('[data-no]');
+      if (a) { a.disabled = true; rpc('resolver_recarga', { p_id: a.dataset.ok, p_aprobar: true }).then(function (s) { toast('Recarga cargada · nuevo saldo ' + eur(s)); players = null; go('pagos'); }).catch(fail); }
+      if (b) {
+        var nota = prompt('Motivo para el jugador (opcional):', '');
+        if (nota === null) return;
+        rpc('resolver_recarga', { p_id: b.dataset.no, p_aprobar: false, p_nota: nota || null }).then(function () { toast('Recarga rechazada'); go('pagos'); }).catch(fail);
+      }
+    };
+    });
   }
 
   // ---------------------------------------------------------------- CLUB
