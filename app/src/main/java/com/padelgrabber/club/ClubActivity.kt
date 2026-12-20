@@ -52,6 +52,7 @@ class ClubActivity : ComponentActivity() {
         const val NIVEL = "nivel"
         const val CLASIFICACION = "clasificacion"
         const val CONTRATAR = "contratar"
+        const val TORNEOS = "torneos"
 
         fun open(ctx: Context, section: String) {
             ctx.startActivity(Intent(ctx, ClubActivity::class.java).putExtra(EXTRA_SECTION, section))
@@ -88,6 +89,7 @@ class ClubActivity : ComponentActivity() {
             NIVEL -> nivel()
             CLASIFICACION -> clasificacion()
             CONTRATAR -> contratar()
+            TORNEOS -> torneos()
             else -> finish()
         }
     }
@@ -1153,19 +1155,145 @@ class ClubActivity : ComponentActivity() {
             }.setNegativeButton("Cancelar", null).show()
     }
 
+    // ================================================================== TORNEOS
+
+    private fun fechaCorta(ymd: String): String = try {
+        val d = LocalDate.parse(ymd); "${d.dayOfMonth} de ${d.month.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale("es", "ES"))}"
+    } catch (_: Exception) { ymd }
+
+    private fun rondaNombre(r: Int, total: Int): String =
+        listOf("Final", "Semifinales", "Cuartos de final", "Octavos de final", "Dieciseisavos").getOrNull(total - r) ?: "Ronda $r"
+
+    /** Torneos del club: cartel, inscripción con tu pareja y cuadro de cruces. */
+    private fun torneos() {
+        loading("Torneos")
+        bg({
+            listOf(
+                objs(ClubApi.list("torneos?select=*&estado=neq.borrador&order=fecha_inicio.desc")),
+                objs(ClubApi.list("torneo_categorias?select=*&order=orden")),
+                objs(ClubApi.list("torneo_parejas?select=*")),
+                objs(ClubApi.list("torneo_partidos?select=*&order=ronda,orden"))
+            )
+        }, failScreen("Torneos")) { (ts, cats, prs, parts) ->
+            val uid = ClubApi.userId ?: ""
+            val estados = mapOf("inscripcion" to "Inscripción abierta", "en_juego" to "En juego", "terminado" to "Terminado")
+            screen {
+                title("Torneos")
+                if (ts.isEmpty()) label("Ahora mismo no hay torneos. Cuando el club anuncie uno, lo verás aquí y en Noticias.")
+                for (t in ts) {
+                    val tid = t.getString("id")
+                    val cs = cats.filter { it.optString("torneo_id") == tid }
+                    val mine = prs.firstOrNull { it.optString("torneo_id") == tid && (it.optString("jugador1") == uid || it.optString("jugador2") == uid) }
+                    card {
+                        text("🏆  " + t.optString("nombre").uppercase(), 22f, Ui.LIME, bold = true)
+                        val fi = t.optString("fecha_inicio"); val ff = t.optString("fecha_fin")
+                        text("📅 " + if (fi == ff) fechaCorta(fi) else "Del ${fechaCorta(fi)} al ${fechaCorta(ff)}", 16f, Ui.WHITE, bold = true)
+                        if (t.optString("descripcion").isNotBlank()) text(t.optString("descripcion"), 14f, Ui.GREY)
+                        text("Categorías: " + cs.joinToString(" · ") { it.optString("nombre") }, 14f)
+                        val precio = t.optDouble("precio_pareja", 0.0)
+                        text("Inscripción: " + (if (precio > 0) "${Fmt.euros(precio)} por pareja" else "gratis") +
+                            (if (t.isNull("inscripcion_hasta")) "" else " · hasta el ${fechaCorta(t.getString("inscripcion_hasta"))}"), 14f)
+                        val premios = t.optString("premios").lines().filter { it.isNotBlank() }
+                        if (premios.isNotEmpty()) { text("Premios", 14f, Ui.LIME, bold = true); premios.forEach { text(it, 14f) } }
+                        text(estados[t.optString("estado")] ?: t.optString("estado"), 13f, Ui.GREY)
+                        if (mine != null) {
+                            val mc = cs.firstOrNull { it.getString("id") == mine.optString("categoria_id") }
+                            text("✅ Estás inscrito: ${mine.optString("nombre")} · ${mc?.optString("nombre") ?: ""} · " +
+                                if (mine.optBoolean("pagado")) "pagado" else "pago pendiente", 15f, Ui.LIME, bold = true)
+                            if (t.optString("estado") == "inscripcion" && parts.none { it.optString("categoria_id") == mine.optString("categoria_id") }) row {
+                                chip("Borrarme") {
+                                    AlertDialog.Builder(this@ClubActivity).setTitle("¿Borrarte del torneo?")
+                                        .setMessage("Si lo pagaste con tu saldo, se te devuelve.")
+                                        .setPositiveButton("Borrarme") { _, _ ->
+                                            bg({ ClubApi.rpc("borrar_inscripcion", JSONObject().put("p_pareja", mine.getString("id"))) }) { Ui.toast(this@ClubActivity, "Te has borrado"); show() }
+                                        }.setNegativeButton("Cancelar", null).show()
+                                }
+                            }
+                        } else if (t.optString("estado") == "inscripcion") row {
+                            chip("Inscribirme con mi pareja", primary = true) { inscribirTorneo(t, cs) }
+                        }
+                    }
+                    for (c in cs) {
+                        val ms = parts.filter { it.optString("categoria_id") == c.getString("id") }
+                        val cp = prs.filter { it.optString("categoria_id") == c.getString("id") }.associateBy { it.getString("id") }
+                        if (ms.isEmpty()) {
+                            if (cp.isNotEmpty()) label("${c.optString("nombre")} · ${cp.size} parejas: " + cp.values.joinToString(" · ") { it.optString("nombre") }, 13f, Ui.GREY)
+                            continue
+                        }
+                        title("Cuadro · ${c.optString("nombre")}", 18f)
+                        val total = ms.maxOf { it.optInt("ronda") }
+                        for (r in 1..total) {
+                            label(rondaNombre(r, total).uppercase(), 13f, Ui.GREY)
+                            for (m in ms.filter { it.optInt("ronda") == r }) {
+                                fun n(k: String) = if (m.isNull(k)) "por decidir" else cp[m.getString(k)]?.optString("nombre") ?: "?"
+                                val g = if (m.isNull("ganador")) null else m.getString("ganador")
+                                val a = n("pareja_a") + if (g != null && g == m.optString("pareja_a")) " ✓" else ""
+                                val b = n("pareja_b") + if (g != null && g == m.optString("pareja_b")) " ✓" else ""
+                                val res = if (m.isNull("resultado")) "" else "  ·  " + m.getString("resultado")
+                                label("$a  vs  $b$res", 14f, if (g != null) Ui.WHITE else Ui.GREY)
+                            }
+                        }
+                        val fin = ms.firstOrNull { it.optInt("ronda") == total && !it.isNull("ganador") }
+                        if (fin != null) label("🏆 Campeones: " + (cp[fin.getString("ganador")]?.optString("nombre") ?: ""), 17f, Ui.LIME)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun inscribirTorneo(t: JSONObject, cs: List<JSONObject>) {
+        bg({
+            val uid = ClubApi.userId ?: ""
+            val clubId = ClubApi.first("profiles?select=club_id&id=eq.${ClubApi.q(uid)}")?.optString("club_id") ?: ""
+            val js = objs(ClubApi.list("jugadores?select=id,nombre,nivel&club_id=eq.${ClubApi.q(clubId)}&order=nombre")).filter { it.optString("id") != uid }
+            val saldo = ClubApi.first("monederos?select=saldo&user_id=eq.${ClubApi.q(uid)}")?.optDouble("saldo") ?: 0.0
+            Pair(js, saldo)
+        }) { (js, saldo) ->
+            val col = ClubDialogs.column(this)
+            val cl = TextView(this); cl.text = "Categoría (media de nivel de la pareja)"; cl.textSize = 14f; col.addView(cl)
+            val cat = ClubDialogs.radios(this, col, cs.map { "${it.optString("nombre")}  (${it.optDouble("nivel_min")} a ${it.optDouble("nivel_max")})" })
+            var comp: JSONObject? = null
+            val who = TextView(this); who.text = "Tu pareja: (elige uno del club o escribe un invitado)"; who.textSize = 15f
+            who.setPadding(0, dp(12), 0, dp(4)); col.addView(who)
+            val pick = TextView(this); pick.text = "Elegir compañero del club ›"; pick.setTextColor(Ui.LIME); pick.textSize = 16f
+            pick.setPadding(0, dp(6), 0, dp(6)); col.addView(pick)
+            pick.setOnClickListener {
+                ClubDialogs.pickPlayer(this, "Tu pareja", js) { p -> comp = p; who.text = "Tu pareja: ${p.optString("nombre")} (${p.optDouble("nivel")})" }
+            }
+            val inv = ClubDialogs.field(this, col, "O nombre del invitado")
+            val precio = t.optDouble("precio_pareja", 0.0)
+            val pl = TextView(this); pl.text = "Pago: ${Fmt.euros(precio)} por pareja"; pl.textSize = 14f; pl.setPadding(0, dp(10), 0, 0); col.addView(pl)
+            val pagos = listOf("monedero", "tarjeta", "recepcion")
+            val pago = ClubDialogs.radios(this, col, listOf("Con mi saldo (${Fmt.euros(saldo)})", "Con tarjeta (pago de prueba)", "En recepción"), if (saldo >= precio) 0 else 2)
+            AlertDialog.Builder(this).setTitle("Inscribirme · ${t.optString("nombre")}").setView(ClubDialogs.scroll(this, col))
+                .setPositiveButton("Inscribirme") { _, _ ->
+                    val c = comp
+                    if (c == null && inv.text.toString().isBlank()) { Ui.toast(this, "Elige a tu pareja o escribe el invitado"); return@setPositiveButton }
+                    val p = JSONObject().put("p_categoria", cs[ClubDialogs.index(cat)].getString("id"))
+                        .put("p_companero", c?.getString("id") ?: JSONObject.NULL)
+                        .put("p_invitado", if (c == null) inv.text.toString().trim() else JSONObject.NULL)
+                        .put("p_pago", pagos[ClubDialogs.index(pago)])
+                    bg({ ClubApi.rpc("inscribir_torneo", p) }) { Ui.toast(this, "¡Inscritos! Suerte en el torneo"); show() }
+                }
+                .setNegativeButton("Cancelar", null).show()
+        }
+    }
+
     // ================================================================== NOTICIAS
 
     private fun noticias() {
         loading("Noticias")
-        bg({ objs(ClubApi.list("noticias?select=titulo,texto,imagen_url,creado&publicada=eq.true&order=creado.desc&limit=50")) },
+        bg({ objs(ClubApi.list("noticias?select=*&publicada=eq.true&order=creado.desc&limit=50")).sortedByDescending { it.optBoolean("destacada") } },
             failScreen("Noticias")) { list ->
             screen {
                 title("Noticias del club")
                 if (list.isEmpty()) label("No hay noticias.")
                 for (n in list) card {
-                    text(n.optString("titulo"), 17f, Ui.WHITE, bold = true)
+                    if (n.optBoolean("destacada")) text("⭐ DESTACADA", 12f, Ui.LIME, bold = true)
+                    text(n.optString("titulo"), if (n.optBoolean("destacada")) 21f else 17f, if (n.optBoolean("destacada")) Ui.LIME else Ui.WHITE, bold = true)
                     text(Fmt.full(Fmt.parse(n.getString("creado"))), 12f, Ui.GREY)
                     text(n.optString("texto"), 15f)
+                    if (!n.isNull("torneo_id")) row { chip("Ver el torneo e inscribirme", primary = true) { section = TORNEOS; show() } }
                 }
                 button("Ver promociones del club", primary = true) { section = PROMOS; show() }
             }

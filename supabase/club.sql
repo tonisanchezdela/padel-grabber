@@ -2057,3 +2057,249 @@ begin
 end $$;
 
 notify pgrst, 'reload schema';
+
+-- ================================================================ TORNEOS
+-- Torneos del club por categorías de nivel, con inscripción de parejas desde la app o el MASTER,
+-- cuadro de cruces (eliminatoria con cabezas de serie por nivel) y resultados que avanzan solos.
+create table if not exists public.torneos (
+  id               uuid primary key default gen_random_uuid(),
+  club_id          uuid not null references public.clubs(id) on delete cascade,
+  nombre           text not null,
+  descripcion      text not null default '',
+  fecha_inicio     date not null,
+  fecha_fin        date not null,
+  inscripcion_hasta date,
+  precio_pareja    numeric(10,2) not null default 0,
+  premios          text not null default '',
+  estado           text not null default 'borrador' check (estado in ('borrador', 'inscripcion', 'en_juego', 'terminado')),
+  creado           timestamptz not null default now()
+);
+create table if not exists public.torneo_categorias (
+  id          uuid primary key default gen_random_uuid(),
+  torneo_id   uuid not null references public.torneos(id) on delete cascade,
+  club_id     uuid not null references public.clubs(id) on delete cascade,
+  nombre      text not null,
+  nivel_min   numeric(4,2) not null default 0,
+  nivel_max   numeric(4,2) not null default 9,
+  max_parejas int not null default 16 check (max_parejas between 2 and 64),
+  orden       int not null default 0
+);
+create table if not exists public.torneo_parejas (
+  id           uuid primary key default gen_random_uuid(),
+  torneo_id    uuid not null references public.torneos(id) on delete cascade,
+  categoria_id uuid not null references public.torneo_categorias(id) on delete cascade,
+  club_id      uuid not null references public.clubs(id) on delete cascade,
+  jugador1     uuid not null references public.profiles(id) on delete cascade,
+  jugador2     uuid references public.profiles(id) on delete set null,
+  invitado     text,
+  nombre       text not null,
+  nivel        numeric(4,2) not null default 0,
+  pagado       boolean not null default false,
+  creado       timestamptz not null default now()
+);
+create table if not exists public.torneo_partidos (
+  id           uuid primary key default gen_random_uuid(),
+  torneo_id    uuid not null references public.torneos(id) on delete cascade,
+  categoria_id uuid not null references public.torneo_categorias(id) on delete cascade,
+  club_id      uuid not null references public.clubs(id) on delete cascade,
+  ronda        int not null,          -- 1 = primera ronda … la última es la final
+  orden        int not null,          -- posición dentro de la ronda (0, 1, 2…)
+  pareja_a     uuid references public.torneo_parejas(id) on delete set null,
+  pareja_b     uuid references public.torneo_parejas(id) on delete set null,
+  ganador      uuid references public.torneo_parejas(id) on delete set null,
+  resultado    text,
+  pista_id     uuid references public.pistas(id) on delete set null,
+  inicio       timestamptz,
+  unique (categoria_id, ronda, orden)
+);
+create index if not exists torneo_parejas_cat_idx on public.torneo_parejas (categoria_id);
+create index if not exists torneo_partidos_cat_idx on public.torneo_partidos (categoria_id, ronda, orden);
+
+-- Las noticias pueden ser un cartel destacado (por ejemplo, el anuncio de un torneo)
+alter table public.noticias add column if not exists destacada boolean not null default false;
+alter table public.noticias add column if not exists torneo_id uuid references public.torneos(id) on delete set null;
+alter table public.noticias add column if not exists estilo text;
+
+alter table public.torneos enable row level security;
+alter table public.torneo_categorias enable row level security;
+alter table public.torneo_parejas enable row level security;
+alter table public.torneo_partidos enable row level security;
+do $$ declare t text; begin
+  foreach t in array array['torneos', 'torneo_categorias', 'torneo_parejas', 'torneo_partidos'] loop
+    execute format('drop policy if exists "ver" on public.%I', t);
+    execute format('drop policy if exists "club" on public.%I', t);
+    execute format('create policy "club" on public.%I for all to authenticated using (public.es_staff(club_id)) with check (public.es_staff(club_id))', t);
+  end loop;
+end $$;
+create policy "ver" on public.torneos for select to authenticated using (club_id = public.mi_club() and estado <> 'borrador');
+create policy "ver" on public.torneo_categorias for select to authenticated using (club_id = public.mi_club());
+create policy "ver" on public.torneo_parejas for select to authenticated using (club_id = public.mi_club());
+create policy "ver" on public.torneo_partidos for select to authenticated using (club_id = public.mi_club());
+grant select, insert, update, delete on public.torneos, public.torneo_categorias, public.torneo_parejas, public.torneo_partidos to authenticated;
+
+-- Inscribir una pareja. Un jugador se apunta él (con un compañero del club o un invitado);
+-- el club puede apuntar a cualquiera. El nivel de la pareja es la media y tiene que caber en la categoría.
+create or replace function public.inscribir_torneo(p_categoria uuid, p_companero uuid default null, p_invitado text default null,
+                                                   p_pago text default 'recepcion', p_jugador uuid default null)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare
+  yo uuid := auth.uid();
+  cat public.torneo_categorias;
+  tor public.torneos;
+  cl public.clubs;
+  staff boolean;
+  j1 uuid; n1 numeric; nom1 text; n2 numeric; nom2 text;
+  niv numeric; nid uuid; pagado boolean := false;
+begin
+  select * into cat from public.torneo_categorias where id = p_categoria;
+  if not found then raise exception 'No existe esa categoría'; end if;
+  select * into tor from public.torneos where id = cat.torneo_id;
+  select * into cl from public.clubs where id = tor.club_id;
+  staff := public.es_staff(tor.club_id);
+  j1 := case when staff and p_jugador is not null then p_jugador else yo end;
+  if j1 is null then raise exception 'Entra con tu cuenta para inscribirte'; end if;
+  if not staff then
+    if tor.estado <> 'inscripcion' then raise exception 'La inscripción de este torneo no está abierta'; end if;
+    if tor.inscripcion_hasta is not null and current_date > tor.inscripcion_hasta then raise exception 'La inscripción ya está cerrada'; end if;
+    if (select club_id from public.profiles where id = yo) <> tor.club_id then raise exception 'Este torneo es de otro club'; end if;
+  end if;
+  if p_companero is null and coalesce(trim(p_invitado), '') = '' then raise exception 'Elige a tu compañero o escribe su nombre'; end if;
+  if p_companero = j1 then raise exception 'Tu compañero tiene que ser otra persona'; end if;
+  if exists (select 1 from public.torneo_parejas where torneo_id = tor.id and (jugador1 in (j1, p_companero) or jugador2 in (j1, p_companero))) then
+    raise exception 'Uno de los dos ya está inscrito en este torneo';
+  end if;
+  if (select count(*) from public.torneo_parejas where categoria_id = cat.id) >= cat.max_parejas then
+    raise exception 'La categoría % ya está completa', cat.nombre;
+  end if;
+  select nivel, nombre into n1, nom1 from public.profiles where id = j1;
+  if p_companero is not null then
+    select nivel, nombre into n2, nom2 from public.profiles where id = p_companero;
+    if not found then raise exception 'No encuentro a tu compañero'; end if;
+  else
+    n2 := n1; nom2 := trim(p_invitado);
+  end if;
+  niv := round((coalesce(n1, 0) + coalesce(n2, 0)) / 2, 2);
+  if not staff and (niv < cat.nivel_min or niv > cat.nivel_max) then
+    raise exception 'El nivel de la pareja (%) no entra en la categoría % (de % a %)', niv, cat.nombre, cat.nivel_min, cat.nivel_max;
+  end if;
+  if p_pago = 'monedero' and tor.precio_pareja > 0 then
+    perform public._mover_saldo(j1, tor.club_id, -tor.precio_pareja, 'torneo', 'Inscripción ' || tor.nombre, null, cl.permitir_saldo_negativo);
+    pagado := true;
+  elsif p_pago in ('tarjeta', 'bizum', 'google_pay') then
+    perform public._check_pago(p_pago, cl, staff);
+    pagado := true;
+  elsif p_pago = 'gratis' and staff then
+    pagado := true;
+  elsif p_pago not in ('recepcion', 'monedero', 'gratis') then
+    raise exception 'Forma de pago no válida';
+  end if;
+  insert into public.torneo_parejas (torneo_id, categoria_id, club_id, jugador1, jugador2, invitado, nombre, nivel, pagado)
+  values (tor.id, cat.id, tor.club_id, j1, p_companero, nullif(trim(coalesce(p_invitado, '')), ''),
+          split_part(nom1, ' ', 1) || ' / ' || split_part(coalesce(nom2, '?'), ' ', 1), niv, pagado)
+  returning id into nid;
+  return nid;
+end $$;
+
+-- Borrarse (el jugador, antes de que haya cuadro) o quitar una pareja (el club)
+create or replace function public.borrar_inscripcion(p_pareja uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare pr public.torneo_parejas; tor public.torneos;
+begin
+  select * into pr from public.torneo_parejas where id = p_pareja;
+  if not found then return; end if;
+  select * into tor from public.torneos where id = pr.torneo_id;
+  if not public.es_staff(pr.club_id) then
+    if auth.uid() not in (pr.jugador1, coalesce(pr.jugador2, pr.jugador1)) then raise exception 'No es tu inscripción'; end if;
+    if exists (select 1 from public.torneo_partidos where categoria_id = pr.categoria_id) then raise exception 'El cuadro ya está hecho: habla con el club'; end if;
+    if pr.pagado and tor.precio_pareja > 0 then
+      perform public._mover_saldo(pr.jugador1, pr.club_id, tor.precio_pareja, 'torneo', 'Devolución inscripción ' || tor.nombre, null, true);
+    end if;
+  end if;
+  delete from public.torneo_parejas where id = p_pareja;
+end $$;
+
+-- Pasa el ganador de un partido al siguiente cruce (y así hasta donde haga falta con los "byes")
+create or replace function public._torneo_avanzar(p_partido uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare m public.torneo_partidos; nxt uuid;
+begin
+  select * into m from public.torneo_partidos where id = p_partido;
+  select id into nxt from public.torneo_partidos where categoria_id = m.categoria_id and ronda = m.ronda + 1 and orden = m.orden / 2;
+  if nxt is null then return; end if;
+  if m.orden % 2 = 0 then update public.torneo_partidos set pareja_a = m.ganador where id = nxt;
+  else update public.torneo_partidos set pareja_b = m.ganador where id = nxt; end if;
+end $$;
+
+-- Genera el cuadro de una categoría: cabezas de serie por nivel, huecos ("byes") para los mejores
+create or replace function public.generar_cuadro(p_categoria uuid)
+returns int language plpgsql security definer set search_path = public as $$
+declare
+  cat public.torneo_categorias;
+  ids uuid[]; n int; size int := 2; rondas int := 1; ord int[] := array[1]; nuevo int[]; s int; i int; r int;
+  a uuid; b uuid; mid uuid;
+begin
+  select * into cat from public.torneo_categorias where id = p_categoria;
+  if not found then raise exception 'No existe esa categoría'; end if;
+  if not public.es_staff(cat.club_id) then raise exception 'Solo el club puede hacer el cuadro'; end if;
+  if exists (select 1 from public.torneo_partidos where categoria_id = cat.id and ganador is not null and resultado is not null and resultado <> 'pasa directo') then
+    raise exception 'Ya hay resultados en esta categoría: no se puede rehacer el cuadro';
+  end if;
+  select array_agg(id order by nivel desc, creado) into ids from public.torneo_parejas where categoria_id = cat.id;
+  n := coalesce(array_length(ids, 1), 0);
+  if n < 2 then raise exception 'Hacen falta al menos 2 parejas en %', cat.nombre; end if;
+  while size < n loop size := size * 2; rondas := rondas + 1; end loop;
+  -- Orden clásico de cabezas de serie: 1-8, 4-5, 2-7, 3-6…
+  while array_length(ord, 1) < size loop
+    nuevo := array[]::int[];
+    foreach s in array ord loop nuevo := nuevo || s || (2 * array_length(ord, 1) + 1 - s); end loop;
+    ord := nuevo;
+  end loop;
+  delete from public.torneo_partidos where categoria_id = cat.id;
+  for r in 1..rondas loop
+    for i in 0..(size / (2 ^ r))::int - 1 loop
+      if r = 1 then
+        a := case when ord[2 * i + 1] <= n then ids[ord[2 * i + 1]] end;
+        b := case when ord[2 * i + 2] <= n then ids[ord[2 * i + 2]] end;
+      else a := null; b := null; end if;
+      insert into public.torneo_partidos (torneo_id, categoria_id, club_id, ronda, orden, pareja_a, pareja_b)
+      values (cat.torneo_id, cat.id, cat.club_id, r, i, a, b);
+    end loop;
+  end loop;
+  -- Pases directos en primera ronda
+  for mid in select id from public.torneo_partidos where categoria_id = cat.id and ronda = 1 and (pareja_a is null or pareja_b is null) loop
+    update public.torneo_partidos set ganador = coalesce(pareja_a, pareja_b), resultado = 'pasa directo' where id = mid;
+    perform public._torneo_avanzar(mid);
+  end loop;
+  return n;
+end $$;
+
+-- Resultado de un cruce: el ganador pasa a la siguiente ronda
+create or replace function public.resultado_torneo(p_partido uuid, p_ganador text, p_resultado text default null)
+returns void language plpgsql security definer set search_path = public as $$
+declare m public.torneo_partidos; g uuid; nxt public.torneo_partidos;
+begin
+  select * into m from public.torneo_partidos where id = p_partido for update;
+  if not found then raise exception 'No existe ese partido'; end if;
+  if not public.es_staff(m.club_id) then raise exception 'Solo el club apunta los resultados del torneo'; end if;
+  if m.pareja_a is null or m.pareja_b is null then raise exception 'Todavía no están las dos parejas de este cruce'; end if;
+  g := case upper(p_ganador) when 'A' then m.pareja_a when 'B' then m.pareja_b end;
+  if g is null then raise exception 'Indica quién ha ganado'; end if;
+  select * into nxt from public.torneo_partidos where categoria_id = m.categoria_id and ronda = m.ronda + 1 and orden = m.orden / 2;
+  if found and nxt.ganador is not null and nxt.resultado is not null and m.ganador is distinct from g then
+    raise exception 'La siguiente ronda ya se ha jugado: corrige primero ese resultado';
+  end if;
+  update public.torneo_partidos set ganador = g, resultado = nullif(trim(coalesce(p_resultado, '')), '') where id = p_partido;
+  perform public._torneo_avanzar(p_partido);
+end $$;
+
+revoke execute on function public.inscribir_torneo(uuid, uuid, text, text, uuid) from public, anon;
+revoke execute on function public.borrar_inscripcion(uuid) from public, anon;
+revoke execute on function public.generar_cuadro(uuid) from public, anon;
+revoke execute on function public.resultado_torneo(uuid, text, text) from public, anon;
+revoke execute on function public._torneo_avanzar(uuid) from public, anon, authenticated;
+grant execute on function public.inscribir_torneo(uuid, uuid, text, text, uuid) to authenticated;
+grant execute on function public.borrar_inscripcion(uuid) to authenticated;
+grant execute on function public.generar_cuadro(uuid) to authenticated;
+grant execute on function public.resultado_torneo(uuid, text, text) to authenticated;
+
+notify pgrst, 'reload schema';

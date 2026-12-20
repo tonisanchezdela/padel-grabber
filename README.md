@@ -142,3 +142,7 @@ app/src/main/assets/viewer.html   web del directo
 docs/                             web de la plataforma (GitHub Pages)
 supabase/setup.sql                configuración de Supabase
 ```
+
+## Torneos
+
+En el MASTER, **Torneos**: se crea el torneo (fechas, precio por pareja, premios y categorías por nivel), se publica un **anuncio con cartel** (noticia destacada + mensaje a todos), se inscriben parejas (o se apuntan ellas desde la app, pagando con saldo, tarjeta de prueba o en recepción), se generan los **cruces** con cabezas de serie por nivel y se apuntan los resultados: el ganador pasa solo a la siguiente ronda hasta la final. En **Mensajería** hay plantillas de ejemplo (torneo, campeones, suscripciones, promoción, recordatorio, mantenimiento y bienvenida).

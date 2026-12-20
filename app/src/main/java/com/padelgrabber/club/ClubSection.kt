@@ -64,6 +64,7 @@ object ClubSection {
                 Triple("Saldo y bonos", "Tu monedero, bonos y cuota", go(ClubActivity.MONEDERO)),
                 Triple("Mi nivel", "Tu nivel y su historial", go(ClubActivity.NIVEL)),
                 Triple("Clasificación", "La liga de tu nivel", go(ClubActivity.CLASIFICACION)),
+                Triple("Torneos", "Inscripción, cruces y premios", go(ClubActivity.TORNEOS)),
                 Triple("Noticias", "Novedades y promociones del club", go(ClubActivity.NOTICIAS))
             ))
         }

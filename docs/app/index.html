@@ -239,11 +239,11 @@
   }
 
   var VIEWS = { menu: menu, partidas: home, abiertas: abiertas, reservar: reservar, mis: misPartidas, mensajes: mensajes, saldo: saldo, nivel: nivel, clasif: clasif,
-    noticias: noticias, login: login, entrenos: entrenos, guia: guia, multimedia: multimedia, yo: yo, contratar: contratar };
+    noticias: noticias, torneos: torneos, login: login, entrenos: entrenos, guia: guia, multimedia: multimedia, yo: yo, contratar: contratar };
   var PARENT = { contratar: 'entrenos', partidas: 'menu', entrenos: 'menu', multimedia: 'menu', yo: 'menu', login: 'menu', guia: 'entrenos',
-    abiertas: 'partidas', reservar: 'partidas', mis: 'partidas', mensajes: 'partidas', saldo: 'partidas', nivel: 'partidas', noticias: 'partidas', clasif: 'partidas' };
+    abiertas: 'partidas', reservar: 'partidas', mis: 'partidas', mensajes: 'partidas', saldo: 'partidas', nivel: 'partidas', noticias: 'partidas', clasif: 'partidas', torneos: 'partidas' };
   var NAMES = { menu: 'Menú', partidas: 'Partidas', entrenos: 'Entrenamientos' };
-  var NEEDS_LOGIN = { partidas: 1, abiertas: 1, reservar: 1, mis: 1, mensajes: 1, saldo: 1, nivel: 1, noticias: 1, clasif: 1, contratar: 1 };
+  var NEEDS_LOGIN = { partidas: 1, abiertas: 1, reservar: 1, mis: 1, mensajes: 1, saldo: 1, nivel: 1, noticias: 1, clasif: 1, contratar: 1, torneos: 1 };
   function go(v) {
     if (!VIEWS[v]) v = 'menu';
     if (NEEDS_LOGIN[v] && !me) { afterLogin = v; v = 'login'; }
@@ -331,8 +331,11 @@
       sb.from('reserva_jugadores').select('reservas(inicio,estado,pistas(nombre))').eq('user_id', uid).then(q),
       sb.from('mensajes').select('id,de').order('creado', { ascending: false }).limit(100).then(q),
       sb.from('mensajes_leidos').select('mensaje_id').eq('user_id', uid).then(q),
-      sb.from('resultados').select('pareja_a,pareja_b,registrado_por').eq('estado', 'pendiente').then(q).catch(function () { return []; })
+      sb.from('resultados').select('pareja_a,pareja_b,registrado_por').eq('estado', 'pendiente').then(q).catch(function () { return []; }),
+      sb.from('torneos').select('*').eq('estado', 'inscripcion').order('fecha_inicio').limit(1).then(q).catch(function () { return []; }),
+      sb.from('torneo_categorias').select('*').order('orden').then(q).catch(function () { return []; })
     ]).then(function (r) {
+      var tor = r[5][0], torCats = tor ? r[6].filter(function (c) { return c.torneo_id === tor.id; }) : [];
       var saldo = r[0] ? Number(r[0].saldo) : 0;
       var porConfirmar = r[4].filter(function (x) { var riv = x.pareja_a.indexOf(x.registrado_por) >= 0 ? x.pareja_b : x.pareja_a; return riv.indexOf(uid) >= 0; }).length;
       var next = r[1].map(function (x) { return x.reservas; }).filter(function (x) { return x && x.estado === 'confirmada' && x.inicio > nowIso; })
@@ -342,7 +345,7 @@
       var T = [['abiertas', '🙋', 'Partidas abiertas', 'Apúntate a una de tu nivel'], ['reservar', '📅', 'Reservar pista', 'Elige día, pista y hora'],
         ['mis', '🎾', 'Mis partidas', 'Próximas y anteriores'], ['mensajes', '✉️', 'Mensajes' + (unread ? ' (' + unread + ')' : ''), 'Con el club y jugadores'],
         ['saldo', '💶', 'Saldo y bonos', 'Monedero, bonos y cuota'], ['nivel', '📈', 'Mi nivel', 'Tu nivel y su historial'],
-        ['clasif', '🏆', 'Clasificación', 'La liga de tu nivel'],
+        ['clasif', '🏆', 'Clasificación', 'La liga de tu nivel'], ['torneos', '🥇', 'Torneos', 'Inscripción, cruces y premios'],
         ['noticias', '📰', 'Noticias', 'Novedades y promociones']];
       app.innerHTML = '<h1>Hola, ' + esc((me.nombre || '').split(' ')[0] || 'jugador') + '</h1><p class="muted">' + esc(club.nombre) + '</p>' +
         '<div class="card"><div class="row" style="justify-content:space-between"><div><div class="muted">Saldo</div><div class="big ' + (saldo < 0 ? 'neg' : 'lime') + '">' + eur(saldo) + '</div></div>' +
@@ -350,6 +353,7 @@
         (next ? '<p>Próxima: <b>' + fday(next.inicio) + ' a las ' + fhour(next.inicio) + '</b> · ' + esc(next.pistas ? next.pistas.nombre : '') + '</p>' : '<p class="muted">No tienes partidas próximas.</p>') +
         (porConfirmar ? '<button class="chip prim" data-go="mis">⚖ ' + porConfirmar + ' resultado' + (porConfirmar > 1 ? 's' : '') + ' por confirmar</button>' : '') +
         (unread ? '<button class="chip prim" data-go="mensajes">✉ ' + unread + ' mensaje' + (unread > 1 ? 's' : '') + ' sin leer</button>' : '') + '</div>' +
+        (tor ? '<div data-go="torneos" style="cursor:pointer;margin:14px 0">' + cartel(tor, torCats, club.nombre) + '</div>' : '') +
         '<div class="tiles">' + T.map(function (t) { return '<div class="tile" data-go="' + t[0] + '"><i>' + t[1] + '</i><b>' + t[2] + '</b><span>' + t[3] + '</span></div>'; }).join('') + '</div>' +
         '';
       app.onclick = function (e) { var t = e.target.closest('[data-go]'); if (t) go(t.dataset.go); };
@@ -925,22 +929,151 @@
     });
   }
 
+  // Cartel espectacular de un torneo (MASTER, noticias y app)
+  function cartel(t, cats, clubName) {
+    function fd(s) { return s ? new Date(s + 'T12:00:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'long' }) : ''; }
+    var fechas = t.fecha_inicio === t.fecha_fin ? fd(t.fecha_inicio) : 'Del ' + fd(t.fecha_inicio) + ' al ' + fd(t.fecha_fin);
+    var premios = String(t.premios || '').split('\n').filter(function (x) { return x.trim(); });
+    return '<div class="cartel" style="position:relative;overflow:hidden;border-radius:22px;padding:30px 26px 26px;color:#fff;' +
+      'background:radial-gradient(520px 320px at 92% -10%,rgba(198,255,0,.38),rgba(198,255,0,0) 70%),radial-gradient(500px 360px at -10% 110%,rgba(43,121,209,.55),rgba(43,121,209,0) 70%),linear-gradient(150deg,#0B1D33 0%,#132B4A 55%,#0B1D33 100%);' +
+      'box-shadow:0 18px 50px rgba(0,0,0,.45),inset 0 0 0 2px rgba(198,255,0,.35);font-family:inherit">' +
+      '<svg viewBox="0 0 200 200" style="position:absolute;right:-28px;top:-18px;width:190px;opacity:.95"><defs><linearGradient id="cg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6ff9a"/><stop offset="1" stop-color="#C6FF00"/></linearGradient></defs>' +
+      '<path d="M60 40h80v28c0 30-18 52-40 56-22-4-40-26-40-56z" fill="url(#cg)"/><path d="M60 50H38c0 22 10 36 26 40M140 50h22c0 22-10 36-26 40" fill="none" stroke="#C6FF00" stroke-width="8"/>' +
+      '<rect x="92" y="122" width="16" height="22" fill="#C6FF00"/><rect x="70" y="144" width="60" height="14" rx="4" fill="#C6FF00"/><text x="100" y="92" text-anchor="middle" font-size="34" font-weight="900" fill="#0B1D33">1</text></svg>' +
+      '<div style="font-weight:900;letter-spacing:.28em;font-size:13px;color:#C6FF00;margin-right:130px">' + esc((clubName || '').toUpperCase()) + ' PRESENTA</div>' +
+      '<div style="font-weight:900;font-size:40px;line-height:1.02;margin:10px 130px 12px 0;text-transform:uppercase;letter-spacing:-.01em;text-shadow:0 4px 24px rgba(198,255,0,.25)">' + esc(t.nombre) + '</div>' +
+      '<div style="display:inline-block;background:#C6FF00;color:#0B1D33;font-weight:900;border-radius:10px;padding:6px 12px;font-size:16px">📅 ' + esc(fechas) + '</div>' +
+      (t.descripcion ? '<p style="margin:14px 0 0;font-size:15px;line-height:1.4;color:#dfe8f2">' + esc(t.descripcion) + '</p>' : '') +
+      '<div style="margin:16px 0 6px;font-weight:800;font-size:13px;letter-spacing:.14em;color:#9FB3C8">CATEGORÍAS POR NIVEL</div><div>' +
+      (cats || []).map(function (c) { return '<span style="display:inline-block;margin:0 6px 6px 0;border:1.5px solid #C6FF00;color:#C6FF00;border-radius:999px;padding:4px 11px;font-weight:800;font-size:13px">' + esc(c.nombre) + '</span>'; }).join('') + '</div>' +
+      (premios.length ? '<div style="margin:14px 0 6px;font-weight:800;font-size:13px;letter-spacing:.14em;color:#9FB3C8">PREMIOS</div>' +
+        premios.map(function (p) { return '<div style="font-size:16px;margin:3px 0;font-weight:600">' + esc(p) + '</div>'; }).join('') : '') +
+      '<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:18px">' +
+      '<div style="background:rgba(255,255,255,.08);border-radius:12px;padding:8px 12px"><div style="font-size:11px;color:#9FB3C8;font-weight:800;letter-spacing:.1em">INSCRIPCIÓN</div><div style="font-size:22px;font-weight:900">' +
+      (Number(t.precio_pareja) > 0 ? eur(t.precio_pareja) + '<span style="font-size:13px;font-weight:600;color:#9FB3C8"> / pareja</span>' : 'Gratis') + '</div></div>' +
+      (t.inscripcion_hasta ? '<div style="background:rgba(255,255,255,.08);border-radius:12px;padding:8px 12px"><div style="font-size:11px;color:#9FB3C8;font-weight:800;letter-spacing:.1em">HASTA EL</div><div style="font-size:22px;font-weight:900">' + esc(fd(t.inscripcion_hasta)) + '</div></div>' : '') +
+      '<div style="margin-left:auto;background:#C6FF00;color:#0B1D33;border-radius:12px;padding:10px 14px;font-weight:900;font-size:15px">🎾 Apúntate en la app</div></div></div>';
+  }
+  // Textos de ejemplo para anunciar un torneo
+  function textoTorneo(t, cats, clubName) {
+    function fd(s) { return s ? new Date(s + 'T12:00:00').toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' }) : ''; }
+    return '🏆 ¡Llega el ' + t.nombre + '!\n\n' +
+      '📅 ' + (t.fecha_inicio === t.fecha_fin ? fd(t.fecha_inicio) : 'Del ' + fd(t.fecha_inicio) + ' al ' + fd(t.fecha_fin)) + ' en ' + clubName + '.\n' +
+      '🎾 Categorías por nivel: ' + (cats || []).map(function (c) { return c.nombre; }).join(', ') + '.\n' +
+      '💶 Inscripción: ' + (Number(t.precio_pareja) > 0 ? eur(t.precio_pareja) + ' por pareja' : 'gratis') + (t.inscripcion_hasta ? ', hasta el ' + fd(t.inscripcion_hasta) : '') + '.\n' +
+      (t.premios ? '🎁 Premios:\n' + t.premios + '\n' : '') +
+      '\nApúntate con tu pareja desde la app: PARTIDAS › Torneos. ¡Plazas limitadas por categoría!';
+  }
+  function nombreRonda(r, total) {
+    var k = total - r;
+    return ['Final', 'Semifinales', 'Cuartos de final', 'Octavos de final', 'Dieciseisavos'][k] || 'Ronda ' + r;
+  }
+  // Cuadro de cruces: columnas por ronda
+  function cuadroHTML(parts, parejas, editable) {
+    if (!parts.length) return '<p class="muted">Todavía no hay cuadro.</p>';
+    var byId = {}; parejas.forEach(function (p) { byId[p.id] = p; });
+    var total = Math.max.apply(null, parts.map(function (m) { return m.ronda; }));
+    var html = '<div style="display:flex;gap:18px;overflow-x:auto;padding:6px 2px 12px">';
+    for (var r = 1; r <= total; r++) {
+      var ms = parts.filter(function (m) { return m.ronda === r; }).sort(function (a, b) { return a.orden - b.orden; });
+      html += '<div style="display:flex;flex-direction:column;justify-content:space-around;min-width:210px;gap:10px"><div style="font-weight:800;font-size:12px;letter-spacing:.12em;color:#9FB3C8;text-align:center">' + nombreRonda(r, total).toUpperCase() + '</div>' +
+        ms.map(function (m) {
+          function row(id) {
+            var p = byId[id], win = m.ganador && m.ganador === id;
+            return '<div style="display:flex;justify-content:space-between;gap:8px;padding:7px 10px;' + (win ? 'background:rgba(198,255,0,.16);color:#C6FF00;font-weight:800' : '') + '">' +
+              '<span>' + (p ? esc(p.nombre) : '<span style="color:#5d7590">' + (m.resultado === 'pasa directo' ? '—' : 'por decidir') + '</span>') + '</span>' + (p ? '<span style="color:#9FB3C8;font-weight:500">' + Number(p.nivel).toFixed(2).replace('.', ',') + '</span>' : '') + '</div>';
+          }
+          return '<div style="background:#132B4A;border:1px solid #1D3A60;border-radius:12px;overflow:hidden;font-size:14px">' + row(m.pareja_a) + '<div style="height:1px;background:#1D3A60"></div>' + row(m.pareja_b) +
+            (m.resultado || (editable && m.pareja_a && m.pareja_b) ? '<div style="display:flex;align-items:center;gap:6px;padding:5px 10px;background:#0f2540;font-size:12px;color:#9FB3C8">' + esc(m.resultado || '') +
+              (editable && m.pareja_a && m.pareja_b ? '<button class="btn small" style="margin-left:auto" data-res="' + m.id + '">' + (m.ganador ? 'Cambiar' : 'Resultado') + '</button>' : '') + '</div>' : '') + '</div>';
+        }).join('') + '</div>';
+    }
+    var fin = parts.filter(function (m) { return m.ronda === total; })[0];
+    if (fin && fin.ganador && byId[fin.ganador]) html += '<div style="display:flex;flex-direction:column;justify-content:center;min-width:180px;text-align:center"><div style="font-size:44px">🏆</div><div style="font-weight:800;font-size:12px;letter-spacing:.12em;color:#9FB3C8">CAMPEONES</div><div style="font-weight:900;font-size:20px;color:#C6FF00">' + esc(byId[fin.ganador].nombre) + '</div></div>';
+    return html + '</div>';
+  }
+
   // ------------------------------------------------------------ noticias y promociones
   function noticias() {
     var t = today();
     return Promise.all([
-      sb.from('noticias').select('titulo,texto,imagen_url,creado').eq('publicada', true).order('creado', { ascending: false }).limit(50).then(q),
-      sb.from('promociones').select('titulo,texto,codigo,desde,hasta').eq('activa', true).order('creado', { ascending: false }).then(q)
+      sb.from('noticias').select('*').eq('publicada', true).order('creado', { ascending: false }).limit(50).then(q),
+      sb.from('promociones').select('titulo,texto,codigo,desde,hasta').eq('activa', true).order('creado', { ascending: false }).then(q),
+      sb.from('torneos').select('*').then(q).catch(function () { return []; }),
+      sb.from('torneo_categorias').select('*').order('orden').then(q).catch(function () { return []; })
     ]).then(function (r) {
+      r[0].sort(function (a, b) { return (b.destacada ? 1 : 0) - (a.destacada ? 1 : 0); });
       var promos = r[1].filter(function (p) { return (!p.desde || p.desde <= t) && (!p.hasta || p.hasta >= t); });
       app.innerHTML = '<h1>Noticias del club</h1>' + (r[0].length ? r[0].map(function (n) {
-        return '<div class="card"><b style="font-size:18px">' + esc(n.titulo) + '</b><p class="muted">' + fdt(n.creado) + '</p>' +
+        var tn = n.torneo_id && r[2].find(function (t) { return t.id === n.torneo_id; });
+        if (tn) return '<div data-go="torneos" style="cursor:pointer;margin:0 0 14px">' + cartel(tn, r[3].filter(function (c) { return c.torneo_id === tn.id; }), club.nombre) + '</div>';
+        return '<div class="card"' + (n.destacada ? ' style="box-shadow:inset 0 0 0 2px #C6FF00"' : '') + '>' + (n.destacada ? '<span class="pill">⭐ Destacada</span> ' : '') + '<b style="font-size:18px">' + esc(n.titulo) + '</b><p class="muted">' + fdt(n.creado) + '</p>' +
           (n.imagen_url ? '<img src="' + esc(n.imagen_url) + '" alt="" style="width:100%;border-radius:12px;margin:6px 0">' : '') + '<p style="white-space:pre-wrap">' + esc(n.texto) + '</p></div>';
       }).join('') : '<p class="muted">No hay noticias.</p>') +
         '<h2>Promociones</h2>' + (promos.length ? promos.map(function (p) {
           return '<div class="card"><b class="lime">' + esc(p.titulo) + '</b><p>' + esc(p.texto) + '</p>' + (p.codigo ? '<p>Código: <span class="pill">' + esc(p.codigo) + '</span></p>' : '') +
             (p.hasta ? '<p class="muted">Hasta el ' + p.hasta + '</p>' : '') + '</div>';
         }).join('') : '<p class="muted">No hay promociones ahora mismo.</p>');
+      app.onclick = function (e) { var t = e.target.closest('[data-go]'); if (t) go(t.dataset.go); };
+    });
+  }
+
+  // ------------------------------------------------------------ torneos
+  function torneos() {
+    return Promise.all([
+      sb.from('torneos').select('*').order('fecha_inicio', { ascending: false }).then(q),
+      sb.from('torneo_categorias').select('*').order('orden').then(q),
+      sb.from('torneo_parejas').select('*').then(q),
+      sb.from('torneo_partidos').select('*').then(q),
+      sb.from('jugadores').select('id,nombre,nivel').eq('club_id', club.id).order('nombre').then(q),
+      sb.from('monederos').select('saldo').eq('user_id', uid).maybeSingle().then(q)
+    ]).then(function (r) {
+      var ts = r[0].filter(function (t) { return t.estado !== 'borrador'; }), cats = r[1], prs = r[2], parts = r[3], jug = r[4];
+      var saldo = r[5] ? Number(r[5].saldo) : 0;
+      var EST = { inscripcion: 'Inscripción abierta', en_juego: 'En juego', terminado: 'Terminado' };
+      var html = '<h1>Torneos</h1>';
+      if (!ts.length) html += '<p class="muted">Ahora mismo no hay torneos. Cuando el club anuncie uno, lo verás aquí y en Noticias.</p>';
+      ts.forEach(function (t) {
+        var cs = cats.filter(function (c) { return c.torneo_id === t.id; });
+        var mine = prs.find(function (p) { return p.torneo_id === t.id && (p.jugador1 === uid || p.jugador2 === uid); });
+        html += '<div style="margin:0 0 12px">' + cartel(t, cs, club.nombre) + '</div><div class="card"><p><span class="pill">' + (EST[t.estado] || t.estado) + '</span></p>';
+        if (mine) {
+          var mc = cs.find(function (c) { return c.id === mine.categoria_id; });
+          html += '<p>✅ Estás inscrito: <b class="lime">' + esc(mine.nombre) + '</b> · ' + esc(mc ? mc.nombre : '') + ' · ' + (mine.pagado ? 'pagado' : 'pago pendiente (en recepción)') + '</p>' +
+            (t.estado === 'inscripcion' && !parts.some(function (m) { return m.categoria_id === mine.categoria_id; }) ? '<button class="chip" data-baja="' + mine.id + '">Borrarme</button>' : '');
+        } else if (t.estado === 'inscripcion') {
+          html += '<button class="btn prim block" data-ins="' + t.id + '">Inscribirme con mi pareja</button>';
+        }
+        html += '<h2>Categorías</h2>' + cs.map(function (c) {
+          var n = prs.filter(function (p) { return p.categoria_id === c.id; }).length, ms = parts.filter(function (m) { return m.categoria_id === c.id; });
+          return '<details' + (mine && mine.categoria_id === c.id && ms.length ? ' open' : '') + ' style="margin:8px 0"><summary style="cursor:pointer"><b>' + esc(c.nombre) + '</b> <span class="muted">· ' + n + ' de ' + c.max_parejas + ' parejas' + (ms.length ? ' · ver cuadro' : '') + '</span></summary>' +
+            (ms.length ? cuadroHTML(ms, prs.filter(function (p) { return p.categoria_id === c.id; }), false)
+              : '<p class="muted">' + (n ? prs.filter(function (p) { return p.categoria_id === c.id; }).map(function (p) { return esc(p.nombre); }).join(' · ') : 'Todavía no hay parejas.') + '</p>') + '</details>';
+        }).join('') + '</div>';
+      });
+      app.innerHTML = html;
+      app.onclick = function (e) {
+        var b = e.target.closest('[data-baja]');
+        if (b) { if (confirm('¿Borrarte del torneo? Si lo pagaste con tu saldo, se te devuelve.')) rpc('borrar_inscripcion', { p_pareja: b.dataset.baja }).then(function () { toast('Te has borrado'); go('torneos'); }).catch(fail); return; }
+        var i = e.target.closest('[data-ins]'); if (!i) return;
+        var t = ts.find(function (x) { return x.id === i.dataset.ins; }), cs = cats.filter(function (c) { return c.torneo_id === t.id; });
+        var myNiv = Number(me.nivel) || 0;
+        sheet('<h2>Inscribirme · ' + esc(t.nombre) + '</h2><label>Categoría</label>' + cs.map(function (c, k) {
+            var fits = myNiv >= c.nivel_min - 0.5 && myNiv <= c.nivel_max + 0.5;
+            return opt('tc', c.id, esc(c.nombre) + ' <span class="muted">(media de la pareja de ' + niv(c.nivel_min) + ' a ' + niv(c.nivel_max) + ')</span>', fits && !cs.slice(0, k).some(function (x) { return myNiv >= x.nivel_min - 0.5 && myNiv <= x.nivel_max + 0.5; }));
+          }).join('') +
+          '<label>Tu pareja</label><select id="tcomp"><option value="">— Es un invitado (no es del club) —</option>' + jug.filter(function (j) { return j.id !== uid; }).map(function (j) { return '<option value="' + j.id + '">' + esc(j.nombre) + ' (' + niv(j.nivel) + ')</option>'; }).join('') + '</select>' +
+          '<input id="tinv" placeholder="Nombre del invitado">' +
+          '<label>Pago de la inscripción · ' + eur(t.precio_pareja) + ' por pareja</label>' + opt('tpg', 'monedero', 'Con mi saldo (' + eur(saldo) + ')', saldo >= t.precio_pareja) + opt('tpg', 'tarjeta', 'Con tarjeta (pago de prueba)', false) + opt('tpg', 'recepcion', 'En recepción', saldo < t.precio_pareja) +
+          '<button class="btn prim block" id="tok">Inscribirme</button><button class="btn block" id="tx">Cancelar</button>');
+        $('tx').onclick = close;
+        $('tok').onclick = function () {
+          var c = radio('tc'); if (!c) return toast('Elige la categoría', true);
+          if (!val('tcomp') && !val('tinv').trim()) return toast('Elige a tu pareja o escribe el nombre del invitado', true);
+          rpc('inscribir_torneo', { p_categoria: c, p_companero: val('tcomp') || null, p_invitado: val('tcomp') ? null : val('tinv'), p_pago: radio('tpg') || 'recepcion' })
+            .then(function () { close(); toast('¡Inscritos! Suerte en el torneo'); go('torneos'); }).catch(fail);
+        };
+      };
     });
   }
 
