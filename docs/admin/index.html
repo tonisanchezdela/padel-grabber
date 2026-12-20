@@ -63,8 +63,9 @@
   .tabs2 button.on { background:var(--lime); color:var(--navy); }
   .back { cursor:pointer; color:var(--lime); font-weight:800; margin-bottom:8px; display:inline-block; }
   ol.seats li { margin:4px 0; }
-  .domogrid { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px; }
-  .domo { display:flex; align-items:center; gap:10px; border:1px solid var(--navy3); border-radius:12px; padding:10px; background:var(--navy); }
+  .domogrid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-top:8px; }
+  .domo { display:flex; align-items:center; gap:8px; border:1px solid var(--navy3); border-radius:12px; padding:10px; background:var(--navy); min-width:0; flex-wrap:wrap; }
+  .domo > div { min-width:0; overflow-wrap:anywhere; }
   .domo.on { border-color:var(--lime); background:rgba(198,255,0,.08); }
   .domo .di { font-size:24px; } .domo button { margin-left:auto; }
   .launch { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px; margin:4px 0 18px; }
