@@ -87,15 +87,48 @@ class SessionReportActivity : ComponentActivity() {
             button("Ver progreso de ${ses.studentName}", primary = true) {
                 ProgressActivity.open(this@SessionReportActivity, ses.studentId)
             }
-            button("Compartir informe") {
-                val send = Intent(Intent.ACTION_SEND).setType("text/plain")
-                    .putExtra(Intent.EXTRA_SUBJECT, "Informe de biomecánica · ${ses.studentName}")
-                    .putExtra(Intent.EXTRA_TEXT, SessionReport.text(ses, r))
-                startActivity(Intent.createChooser(send, "Compartir informe"))
-            }
+            button("Compartir informe con fotos") { compartir(ses, r) }
             button("Cerrar") { finish() }
         }
     }
+}
+
+/**
+ * Comparte el informe: el texto, las fotos de cada corrección con el esquema dibujado encima
+ * y las fotos originales de esos golpes (por WhatsApp, correo, Drive…).
+ */
+private fun SessionReportActivity.compartir(ses: TrainingStore.Session, r: Report) {
+    val dir = java.io.File(filesDir, "share").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
+    val uris = ArrayList<android.net.Uri>()
+    val auth = "$packageName.files"
+    r.items.forEachIndexed { i, it ->
+        val ex = it.example ?: return@forEachIndexed
+        if (!ex.has("pose")) return@forEachIndexed
+        try {
+            val v = CorrectionView(this, ex, it.metric, it.range)
+            val w = 1080
+            v.measure(android.view.View.MeasureSpec.makeMeasureSpec(w, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED))
+            v.layout(0, 0, v.measuredWidth, v.measuredHeight)
+            val bmp = android.graphics.Bitmap.createBitmap(v.measuredWidth, v.measuredHeight, android.graphics.Bitmap.Config.ARGB_8888)
+            v.draw(android.graphics.Canvas(bmp))
+            val f = java.io.File(dir, "correccion_${i + 1}.jpg")
+            f.outputStream().use { o -> bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, o) }
+            bmp.recycle()
+            uris.add(androidx.core.content.FileProvider.getUriForFile(this, auth, f))
+            ex.optString("img").takeIf { p -> p.isNotBlank() && java.io.File(p).exists() }?.let { p ->
+                val g = java.io.File(dir, "foto_${i + 1}.jpg")
+                java.io.File(p).copyTo(g, overwrite = true)
+                uris.add(androidx.core.content.FileProvider.getUriForFile(this, auth, g))
+            }
+        } catch (_: Exception) {}
+    }
+    val text = SessionReport.text(ses, r)
+    val send = if (uris.isEmpty()) Intent(Intent.ACTION_SEND).setType("text/plain")
+    else Intent(Intent.ACTION_SEND_MULTIPLE).setType("image/jpeg").putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    send.putExtra(Intent.EXTRA_SUBJECT, "Informe de biomecánica · ${ses.studentName}").putExtra(Intent.EXTRA_TEXT, text)
+    startActivity(Intent.createChooser(send, "Compartir informe"))
 }
 
 /** Seguimiento de un alumno: curvas de progreso de la nota y de cada medida de cada golpe. */
