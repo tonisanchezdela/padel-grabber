@@ -159,13 +159,51 @@ class CorrectionView(ctx: Context, private val ex: JSONObject, private val metri
         label(c, "Ideal: ${range.text("°")}", tc[0] + 10f * dp, tc[1] - 30f * dp, 0xEEC6FF00.toInt(), Ui.NAVY)
     }
 
+    /**
+     * Extremidad entera corregida: [ifx] no se mueve (hombro o tobillo), [ij] es la articulación y [ie] el extremo
+     * (muñeca o cadera). Se dibuja cómo quedaría con el ángulo ideal manteniendo la dirección hacia el extremo:
+     * el brazo más estirado hacia la bola o la pierna más flexionada.
+     */
+    private fun limbFix(c: Canvas, ifx: Int, ij: Int, ie: Int, name: String) {
+        val a = P(ifx) ?: return; val b = P(ij) ?: return; val e = P(ie) ?: return
+        val v = value ?: angleAt(a, b, e)
+        val t = target() ?: return
+        val la = hypot(b[0] - a[0], b[1] - a[1]); val lb = hypot(e[0] - b[0], e[1] - b[1])
+        var dx = e[0] - a[0]; var dy = e[1] - a[1]
+        val dl = hypot(dx, dy).coerceAtLeast(1f); dx /= dl; dy /= dl
+        val tr = Math.toRadians(t.toDouble())
+        val d2 = kotlin.math.sqrt((la * la + lb * lb - 2 * la * lb * cos(tr)).coerceAtLeast(1.0).toDouble()).toFloat()
+        val phi = Math.toDegrees(kotlin.math.asin((lb * sin(tr) / d2).coerceIn(-1.0, 1.0))).toFloat()
+        val cr = dx * (b[1] - a[1]) - dy * (b[0] - a[0])
+        fun place(sg: Float): FloatArray { val u = rot(dx, dy, sg * phi); return floatArrayOf(a[0] + u[0] * la, a[1] + u[1] * la) }
+        var sg = if (cr >= 0) 1f else -1f
+        if (abs(cr) < 0.08f * la) {
+            // Casi recta: hacia fuera del cuerpo
+            val mid = listOfNotNull(P(J.L_HIP)?.get(0), P(J.R_HIP)?.get(0)).average().toFloat()
+            val p1 = place(1f); val p2 = place(-1f)
+            sg = if (abs(p1[0] - mid) > abs(p2[0] - mid)) 1f else -1f
+        }
+        val tb = place(sg)
+        val tc = floatArrayOf(a[0] + dx * d2, a[1] + dy * d2)
+        c.drawLine(a[0], a[1], b[0], b[1], bad)
+        c.drawLine(b[0], b[1], e[0], e[1], bad)
+        c.drawLine(a[0], a[1], tb[0], tb[1], good)
+        c.drawLine(tb[0], tb[1], tc[0], tc[1], good)
+        c.drawCircle(tb[0], tb[1], 8f * dp, goodFill)
+        c.drawCircle(tc[0], tc[1], 8f * dp, goodFill)
+        arc(c, b, a, e, lb * 0.32f, arcBad)
+        arc(c, tb, a, tc, lb * 0.38f, arcGood)
+        label(c, "Tu $name: ${v.toInt()}°", b[0] + 12f * dp, b[1] + 6f * dp, 0xEEFF3B30.toInt(), Color.WHITE)
+        label(c, "Ideal: ${range.text("°")}", tb[0] + 12f * dp, tb[1] - 32f * dp, 0xEEC6FF00.toInt(), Ui.NAVY)
+    }
+
     private fun drawCorrection(c: Canvas) {
         val sh = if (rh) J.R_SH else J.L_SH
         val el = if (rh) J.R_EL else J.L_EL
         val wr = if (rh) J.R_WR else J.L_WR
         val hip = if (rh) J.R_HIP else J.L_HIP
         when (metric) {
-            Metric.ELBOW -> jointFix(c, sh, el, wr, name = "codo")
+            Metric.ELBOW -> limbFix(c, sh, el, wr, "codo")
             Metric.SHOULDER -> jointFix(c, hip, sh, el, extra = wr, name = "brazo")
             Metric.KNEE -> {
                 // La pierna más flexionada
@@ -175,7 +213,7 @@ class CorrectionView(ctx: Context, private val ex: JSONObject, private val metri
                     l.size == 3 && rr.size == 3 -> angleAt(l[0], l[1], l[2]) < angleAt(rr[0], rr[1], rr[2])
                     else -> l.size == 3
                 }
-                if (useLeft) jointFix(c, J.L_HIP, J.L_KN, J.L_AN, name = "rodilla") else jointFix(c, J.R_HIP, J.R_KN, J.R_AN, name = "rodilla")
+                if (useLeft) limbFix(c, J.L_AN, J.L_KN, J.L_HIP, "rodilla") else limbFix(c, J.R_AN, J.R_KN, J.R_HIP, "rodilla")
             }
             Metric.ROTATION -> {
                 val ls = P(J.L_SH) ?: return; val rs = P(J.R_SH) ?: return
