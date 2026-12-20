@@ -9,7 +9,9 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
@@ -34,10 +36,63 @@ import java.util.Date
 import java.util.Locale
 import androidx.media3.effect.OverlayEffect as Media3OverlayEffect
 
+/**
+ * Velocidad de las repeticiones: empieza a velocidad normal, se ralentiza a la mitad en el medio
+ * (con rampas suaves) y acaba otra vez a velocidad normal.
+ */
+object ReplaySpeed {
+    const val STEP_MS = 50L
+    private const val SLOW = 0.5f
+
+    /** Velocidad en el milisegundo [ms] de un trozo de [len] ms (perfil pensado para 7 s y escalado). */
+    fun speed(ms: Long, len: Long): Float {
+        val x = ms * 7000f / len.coerceAtLeast(1)
+        val r1 = 2200f; val s1 = 2600f; val s2 = 4800f; val r2 = 5200f
+        if (x < r1 || x > r2) return 1f
+        if (x in s1..s2) return SLOW
+        val k = if (x < s1) (x - r1) / (s1 - r1) else (r2 - x) / (r2 - s2)
+        return 1f - (1f - SLOW) * (0.5f - 0.5f * kotlin.math.cos(Math.PI.toFloat() * k))
+    }
+
+    /** Velocidad del tramo de 50 ms en el que cae [ms]. */
+    fun stepSpeed(ms: Long, len: Long): Float = speed(ms / STEP_MS * STEP_MS + STEP_MS / 2, len)
+
+    /** Duración del trozo ya con la cámara lenta. */
+    fun outDurationMs(len: Long): Long {
+        var out = 0.0
+        var t = 0L
+        while (t < len) {
+            val d = minOf(STEP_MS, len - t)
+            out += d / stepSpeed(t, len)
+            t += STEP_MS
+        }
+        return out.toLong()
+    }
+}
+
+/** Le dice a Media3 la velocidad de cada momento de la repetición (tramos de 50 ms). */
+@UnstableApi
+private class RampSpeed(private val lenMs: Long) : SpeedProvider {
+    private var base = Long.MIN_VALUE
+    private fun rel(timeUs: Long): Long {
+        if (base == Long.MIN_VALUE) base = timeUs
+        return (timeUs - base).coerceAtLeast(0)
+    }
+    override fun getSpeed(timeUs: Long): Float = ReplaySpeed.stepSpeed(rel(timeUs) / 1000, lenMs)
+    override fun getNextSpeedChangeTimeUs(timeUs: Long): Long {
+        val step = ReplaySpeed.STEP_MS * 1000
+        val next = (rel(timeUs) / step + 1) * step
+        return if (next >= lenMs * 1000) C.TIME_UNSET else base + next
+    }
+}
+
 /** Tamaño de la imagen tal y como se ve (ya girada). */
 data class VideoInfo(val width: Int, val height: Int, val durationMs: Long)
 
 /** Lienzo compartido por todos los rótulos del montaje (se procesan de uno en uno). */
+/** Duración de la cortinilla de repetición. */
+private const val WIPE_MS = 1600L
+
 private class SharedCanvas(val width: Int, val height: Int) {
     val bitmap: Bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
@@ -57,7 +112,9 @@ private class PieceOverlay(
     private val introTitle: String,
     private val introSub: String,
     private val outroTitle: String,
-    private val outroSub: String
+    private val outroSub: String,
+    private val wipeIn: Boolean,
+    private val wipeOut: Boolean
 ) : BitmapOverlay() {
 
     private var firstUs = -1L
@@ -65,7 +122,7 @@ private class PieceOverlay(
     override fun getBitmap(presentationTimeUs: Long): Bitmap {
         if (firstUs < 0) firstUs = presentationTimeUs
         val t = (presentationTimeUs - firstUs) / 1000
-        val dur = piece.durationMs
+        val dur = if (piece.slowMo) ReplaySpeed.outDurationMs(piece.durationMs) else piece.durationMs
         val w = shared.width
         val h = shared.height
         val s = h / 720f
@@ -74,7 +131,13 @@ private class PieceOverlay(
         val introP = if (piece.intro && t < 3800) t / 3800f else -1f
         val outroStart = dur - 4200
         val outroP = if (piece.outro && t >= outroStart) ((t - outroStart) / 4200f).coerceAtMost(1f) else -1f
-        val wipeP = if (!piece.intro && t < 900) t / 900f else -1f
+        // La cortinilla de repetición tapa el corte: media entra al final del trozo anterior y media sale al empezar este
+        val half = WIPE_MS / 2
+        val wipeP = when {
+            wipeIn && t < half -> 0.5f + t / WIPE_MS.toFloat()
+            wipeOut && t >= dur - half -> ((t - (dur - half)) / WIPE_MS.toFloat()).coerceAtMost(1f)
+            else -> -1f
+        }
         val lowerAlpha = when {
             piece.title.isBlank() -> 0
             t < 400 -> 0
@@ -91,9 +154,7 @@ private class PieceOverlay(
         val c = shared.canvas
         c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         val r = shared.renderer
-        if (piece.kind == Piece.REPLAY || piece.kind == Piece.REVIEW) {
-            r.drawReplayBadge(c, w, s, if (piece.kind == Piece.REVIEW) "VIDEOARBITRAJE" else "REPETICIÓN")
-        }
+        if (piece.kind == Piece.REVIEW) r.drawReplayBadge(c, w, s, "VIDEOARBITRAJE")
         if (lowerAlpha > 0 && introP < 0) r.drawLowerThird(c, w, h, s, piece.title, piece.subtitle, lowerAlpha)
         if (wipeP >= 0) r.drawCortinilla(c, w, h, s, "", "", Cortinilla.QUICK, wipeP)
         if (introP >= 0) r.drawCortinilla(c, w, h, s, introTitle, introSub, Cortinilla.FULL, introP)
@@ -176,10 +237,18 @@ class VideoBuilder(private val ctx: Context, private val match: Match, private v
                 .build()
             val mi = MediaItem.Builder().setUri(uri).setClippingConfiguration(clip).build()
             val b = EditedMediaItem.Builder(mi)
-            if (p.kind != Piece.MAIN) {
-                val overlay = PieceOverlay(shared, p, i, introTitle, introSub, outroTitle, outroSub)
+            fun cut(k: Int) = pieces.getOrNull(k)?.let { it.kind == Piece.REPLAY || it.kind == Piece.REVIEW } == true
+            val wipeIn = i > 0 && (cut(i) || cut(i - 1))
+            val wipeOut = i < pieces.size - 1 && (cut(i) || cut(i + 1))
+            if (p.kind != Piece.MAIN || wipeIn || wipeOut) {
+                val overlay = PieceOverlay(shared, p, i, introTitle, introSub, outroTitle, outroSub, wipeIn, wipeOut)
                 val effect = Media3OverlayEffect(ImmutableList.of<TextureOverlay>(overlay))
-                b.setEffects(Effects(emptyList(), listOf(effect)))
+                if (p.slowMo) {
+                    val sp = Effects.createExperimentalSpeedChangingEffect(RampSpeed(p.durationMs))
+                    b.setEffects(Effects(listOf(sp.first), listOf(sp.second, effect)))
+                } else {
+                    b.setEffects(Effects(emptyList(), listOf(effect)))
+                }
             }
             b.build()
         }

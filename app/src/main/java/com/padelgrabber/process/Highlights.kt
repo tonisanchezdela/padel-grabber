@@ -14,7 +14,9 @@ data class Piece(
     val title: String = "",
     val subtitle: String = "",
     val intro: Boolean = false,
-    val outro: Boolean = false
+    val outro: Boolean = false,
+    /** Repetición con cámara lenta en el medio (empieza y acaba a velocidad normal). */
+    val slowMo: Boolean = false
 ) {
     val durationMs: Long get() = endMs - startMs
 
@@ -50,7 +52,7 @@ object Highlights {
             val e = (mk.tMs + 500).coerceAtMost(videoDurationMs)
             val s = (e - 7000).coerceAtLeast(0)
             inserts.add(Insert((mk.tMs + 1500).coerceAtMost(videoDurationMs),
-                Piece(s, e, Piece.REPLAY, "", "")))
+                Piece(s, e, Piece.REPLAY, "", "", slowMo = true)))
         }
         for (mk in m.markers.filter { it.type == Marker.REVIEW }) {
             val s = (mk.tMs - 13_000).coerceAtLeast(0)

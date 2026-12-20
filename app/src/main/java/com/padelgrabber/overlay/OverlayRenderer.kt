@@ -344,7 +344,7 @@ class OverlayRenderer {
     /**
      * Cortinilla con progreso p (0..1).
      * FULL: entra un panel azul en diagonal, enseña logo + textos y sale por la derecha.
-     * QUICK: una franja lima cruza la pantalla con el logo.
+     * QUICK: cortinilla de repetición, una franja azul tapa la pantalla con el logo Padel Grabber grande.
      */
     fun drawCortinilla(c: Canvas, w: Int, h: Int, s: Float, title: String, subtitle: String, style: Int, p: Float) {
         val wf = w.toFloat()
@@ -352,13 +352,25 @@ class OverlayRenderer {
         val skew = hf * 0.35f
 
         if (style == Cortinilla.QUICK) {
-            val e = easeInOut(p)
-            val bw = wf * 0.75f
-            val left = lerp(-bw - skew - wf * 0.1f, wf + wf * 0.1f, e)
-            band(c, left - wf * 0.08f, wf * 0.08f, hf, skew, NAVY)
-            band(c, left, bw, hf, skew, LIME)
-            band(c, left + bw, wf * 0.03f, hf, skew, Color.WHITE)
-            drawLogo(c, left + bw / 2f + skew / 2f, hf / 2f, 70f * s, onDark = false)
+            // Franja azul que tapa toda la pantalla con el logo grande; el corte va justo en medio (p = 0,5)
+            val edge = wf * 0.12f
+            val bw = wf + skew + edge
+            val lo = -skew - edge
+            val hi = -skew
+            val left = when {
+                p < 0.3f -> lerp(-bw - skew - wf * 0.06f, lo, easeOut(p / 0.3f))
+                p < 0.7f -> lerp(lo, hi, (p - 0.3f) / 0.4f)
+                else -> lerp(hi, wf + wf * 0.06f, easeIn((p - 0.7f) / 0.3f))
+            }
+            band(c, left - wf * 0.05f, wf * 0.05f, hf, skew, LIME)
+            band(c, left, bw, hf, skew, NAVY)
+            band(c, left + bw, wf * 0.025f, hf, skew, LIME)
+            c.save()
+            path.reset()
+            path.moveTo(left + skew, 0f); path.lineTo(left + bw + skew, 0f); path.lineTo(left + bw, hf); path.lineTo(left, hf); path.close()
+            c.clipPath(path)
+            drawLogo(c, left + bw / 2f + skew / 2f, hf / 2f, 120f * s, onDark = true)
+            c.restore()
             return
         }
 
