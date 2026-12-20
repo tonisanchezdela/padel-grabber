@@ -115,7 +115,6 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
     private var lastRallyStart = -1L
     private var lastRallyEnd = -1L
     private var rallyCount = 0
-    private var lastPointCortAt = 0L
     @Volatile private var cortSeq = 0
     private var zoom = 1f
 
@@ -153,9 +152,12 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
     private var lastPointEndVideo = -1L
     /** Puntos jugados desde que se apuntó (o se descartó) el último set: para no preguntar antes de tiempo. */
     private var pointsSinceSet = 0
+    /** Set que se está jugando (lo que enseña el marcador): cambia solo tras 20 s sin movimiento en pista. */
+    private var setNo = 1
     private var emptySince = -1L
     private var setPromptShown = false
     private lateinit var setPrompt: LinearLayout
+    private lateinit var setPromptText: TextView
     private lateinit var ballLabel: TextView
     private val thumbViews = HashMap<String, ImageView>()
     private val thumbShown = HashMap<String, JFrame>()
@@ -189,7 +191,7 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
         court = CourtModel.parse(prefs.courtCorners)
         serve = court?.let { ServeDetector(it) }
         ball.court = court
-        ball.onStop = { s, e -> handler.post { onPointEnded(s, e, true) } }
+        ball.onStop = { s, e, net -> handler.post { onPointEnded(s, e, true, net) } }
         if (prefs.ballPointEnd) analyzer.minIntervalMs = 66L
         analyzer.jpegEnabled = true // también hace falta para el videoarbitraje
         analyzer.poseEnabled = prefs.gestureReview
@@ -370,10 +372,11 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
             background = Ui.rounded(0xEE132B4A.toInt(), dp(14).toFloat())
             setPadding(dp(18), dp(12), dp(18), dp(12))
             visibility = View.GONE
-            addView(TextView(this@RecordActivity).apply {
-                text = "¿Ha terminado el set?\nPista vacía y sin juego"
+            setPromptText = TextView(this@RecordActivity).apply {
+                text = "Fin del set"
                 setTextColor(Ui.WHITE); typeface = Ui.BOLD; textSize = 17f; gravity = Gravity.CENTER
-            })
+            }
+            addView(setPromptText)
             val buttons = LinearLayout(this@RecordActivity).apply { orientation = LinearLayout.HORIZONTAL }
             buttons.addView(ctrl("Apuntar resultado", Ui.LIME, Ui.NAVY) { askSetResult() },
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
@@ -548,6 +551,7 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
             cfg = match.config,
             club = clubLine,
             showScore = true,
+            setOnly = if (prefs.pointByPoint) 0 else setNo,
             live = live != null && phase == Phase.PLAYING,
             badge = engine.pressureBadge(score),
             status = statusText,
@@ -567,26 +571,21 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
         return now < c.startMs + c.durationMs
     }
 
-    /** Barrido rápido entre puntos (una sola vez por punto). */
-    private fun pointCortinilla() {
-        val now = SystemClock.uptimeMillis()
-        if (now - lastPointCortAt < 6000 || cortinillaActive(now)) return
-        lastPointCortAt = now
-        showCortinilla("", "", 1300, Cortinilla.QUICK)
-    }
-
     /** El detector de movimiento dice que el juego se ha parado. Si se está siguiendo la bola, manda la bola. */
     private fun onRallyDetected(startVideo: Long, endVideo: Long) {
         if (ballActive()) return
-        onPointEnded(startVideo, endVideo, false)
+        onPointEnded(startVideo, endVideo, false, false)
     }
 
     /** ¿Se está viendo la bola? (pista marcada, opción activada y bola vista en el último minuto) */
     private fun ballActive(): Boolean =
         prefs.ballPointEnd && ball.court != null && SystemClock.uptimeMillis() - ball.lastSeenAt < 60_000
 
-    /** Fin de un punto: la bola se ha parado en la pista (o, sin bola, el juego se ha calmado). */
-    private fun onPointEnded(startVideo: Long, endVideo: Long, byBall: Boolean) {
+    /**
+     * Fin de un punto: la bola se ha parado en la pista (o, sin bola, el juego se ha calmado).
+     * Solo si la bola se ha quedado en la red se marca repetición (los 7 últimos segundos) para el vídeo final.
+     */
+    private fun onPointEnded(startVideo: Long, endVideo: Long, byBall: Boolean, atNet: Boolean) {
         if (phase != Phase.PLAYING || review.isOpen) return
         if (endVideo <= lastPointVideo) return
         // El mismo punto avisado dos veces
@@ -597,21 +596,15 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
         rallyCount++
         pointsSinceSet++
         match.markers.add(Marker(Marker.RALLY, endVideo, startVideo.toString()))
-        // Cada 5 puntos: repetición de los 7 últimos segundos en el vídeo final
         val played = match.markers.count { it.type == Marker.RALLY }
-        if (played % 5 == 0) {
+        if (byBall && atNet) {
             match.markers.add(Marker(Marker.REPLAY, endVideo, played.toString()))
-            ballInfo("🎬 Punto $played: tendrá repetición en el vídeo final", 4000)
+            ballInfo("🎬 Bola en la red: repetición en el vídeo final", 4000)
         } else if (byBall) {
-            ballInfo("● Fin del punto $played (bola parada)", 2500)
+            ballInfo("● Fin del punto (bola parada)", 2500)
         }
         save()
         serve?.arm()
-        // Con la pista marcada, una sola cortinilla por saque (salvo que pase mucho rato)
-        val now = SystemClock.uptimeMillis()
-        val serveSeen = serve != null && servesConfirmed > 0
-        val allowed = !serveSeen || lastServeAt > lastCortAt || now - lastCortAt > 25_000
-        if (prefs.autoRally && allowed) pointCortinilla()
     }
 
     private var ballInfoUntil = 0L
@@ -624,31 +617,32 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
     // ------------------------------------------------------------------ Resultado del set (a mano)
 
     /**
-     * Pista vacía y sin movimiento un buen rato, después de haberse jugado un set entero (≥ 20 puntos):
-     * se ofrece apuntar el resultado del set.
+     * 20 s seguidos sin movimiento en la pista, después de haberse jugado algún punto: cambio de set.
+     * El marcador pasa al set siguiente y se ofrece (sin obligar) apuntar el resultado del set que ha acabado.
      */
     private fun checkSetBreak(now: Long, playersOnCourt: Int?) {
         if (phase == Phase.READY || phase == Phase.FINISHED || score.finished) return
-        if (setPromptShown || pointsSinceSet < 20) return
-        val quiet = motion.quietFor(now) >= 20_000 || phase == Phase.PAUSED
-        val empty = playersOnCourt == null || playersOnCourt <= 1
-        if (!quiet || !empty) { emptySince = -1; return }
-        if (emptySince < 0) emptySince = now
-        val need = if (playersOnCourt == null) 25_000 else 15_000
-        if (now - emptySince >= need) showSetPrompt()
+        if (pointsSinceSet < 1 || setNo >= 3) return
+        if (motion.quietFor(now) < 20_000) return
+        setNo++
+        pointsSinceSet = 0
+        match.markers.add(Marker(Marker.SET, clock.now(now), "auto"))
+        ballInfo("Empieza el set $setNo", 4000)
+        save()
+        updateRender()
+        if (!score.finished) showSetPrompt()
     }
 
     private fun showSetPrompt() {
         setPromptShown = true
+        setPromptText.text = "Fin del set ${setNo - 1}\n¿Apuntas el resultado?"
         setPrompt.visibility = View.VISIBLE
         previewView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
     }
 
-    private fun hideSetPrompt(later: Boolean) {
+    private fun hideSetPrompt(@Suppress("UNUSED_PARAMETER") later: Boolean) {
         setPrompt.visibility = View.GONE
-        emptySince = -1
-        // «Ahora no»: se vuelve a ofrecer tras unos cuantos puntos más
-        if (later) { pointsSinceSet = 12; setPromptShown = false }
+        setPromptShown = false
     }
 
     private fun picker(max: Int): NumberPicker = NumberPicker(this).apply {
@@ -694,8 +688,8 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
         score = out.state
         match.markers.add(Marker(Marker.SET, clock.now(SystemClock.uptimeMillis()), "$a-$b"))
         hideSetPrompt(false)
-        pointsSinceSet = 0
-        setPromptShown = false
+        // Resultado apuntado a mano en mitad del set (antes del cambio automático): el marcador pasa al siguiente
+        if (pointsSinceSet > 0 && setNo < 3) { setNo++; pointsSinceSet = 0 }
         handleFlags(out.flags)
         save()
         updateRender()
@@ -777,10 +771,6 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
     /** Cuatro jugadores en su sitio: saque de un punto nuevo. Antes tiene que haber cortinilla. */
     private fun onServeDetected() {
         val now = SystemClock.uptimeMillis()
-        if (servesConfirmed > 0 && lastCortAt <= lastServeAt && !review.isOpen) {
-            lastPointCortAt = 0
-            pointCortinilla()
-        }
         lastServeAt = now
         lastServeVideo = clock.now(now)
         servesConfirmed++
@@ -825,10 +815,7 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
                 showCortinilla("${match.teamA}  vs  ${match.teamB}", sub, 4800)
             }
             is VideoRecordEvent.Pause -> clock.pause(now)
-            is VideoRecordEvent.Resume -> {
-                clock.resume(now)
-                showCortinilla("", "", 1300, Cortinilla.QUICK)
-            }
+            is VideoRecordEvent.Resume -> clock.resume(now)
             is VideoRecordEvent.Finalize -> onFinalize(ev)
             else -> {}
         }
@@ -987,7 +974,6 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
         val a = match.teamA
         val b = match.teamB
         if (Ev.has(flags, Ev.GAME)) {
-            if (bestClip.size > 5) FrameHub.startReplay(bestClip, "REPETICIÓN · punto más largo del juego", 0.7f)
             bestClip = emptyList()
             bestClipDur = 0
         }
@@ -1012,7 +998,7 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
                 if (Ev.has(flags, Ev.BREAK_SHORT)) schedulePause(3900, "DESCANSO", 30_000, 120_000)
             }
             Ev.has(flags, Ev.SIDE_CHANGE) -> showCortinilla("CAMBIO DE LADO", "Tie-break ${score.pointsA}-${score.pointsB}", 2600)
-            else -> pointCortinilla()
+            else -> {}
         }
     }
 

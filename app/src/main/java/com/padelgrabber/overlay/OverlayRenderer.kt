@@ -34,6 +34,8 @@ data class RenderState(
     val cfg: MatchConfig,
     val club: String = "",
     val showScore: Boolean = true,
+    /** > 0: marcador reducido que solo enseña el set que se juega (sin puntos ni juegos). */
+    val setOnly: Int = 0,
     val live: Boolean = false,
     val badge: String? = null,
     val status: String? = null,
@@ -76,7 +78,7 @@ class OverlayRenderer {
 
     fun draw(c: Canvas, w: Int, h: Int, rs: RenderState, now: Long) {
         val s = h / 720f
-        if (rs.showScore) drawScoreboard(c, s, rs)
+        if (rs.showScore) { if (rs.setOnly > 0) drawSetBoard(c, s, rs.setOnly) else drawScoreboard(c, s, rs) }
         drawTopRight(c, w, s, rs)
         drawWatermark(c, w, h, s)
         val ct = rs.cortinilla
@@ -93,6 +95,39 @@ class OverlayRenderer {
         var t = str
         while (t.isNotEmpty() && text.measureText("$t…") > maxW) t = t.dropLast(1)
         return "$t…"
+    }
+
+    /** Marcador reducido: cabecera Padel Grabber y «SET n». */
+    fun drawSetBoard(c: Canvas, s: Float, setNo: Int) {
+        val x0 = 22f * s
+        val y0 = 22f * s
+        val headerH = 26f * s
+        val rowH = 42f * s
+        val r = 8f * s
+        val w = 170f * s
+        fill.color = LIME
+        rect.set(x0, y0, x0 + w, y0 + headerH + r)
+        c.drawRoundRect(rect, r, r, fill)
+        text.typeface = BOLD
+        text.textAlign = Paint.Align.LEFT
+        text.color = NAVY
+        text.textSize = 16f * s
+        c.drawText("PADEL GRABBER", x0 + 10f * s, y0 + headerH * 0.72f, text)
+        val top = y0 + headerH
+        fill.color = (0xE6 shl 24) or (NAVY and 0x00FFFFFF)
+        rect.set(x0, top, x0 + w, top + rowH)
+        c.drawRoundRect(rect, r, r, fill)
+        c.drawRect(x0, top, x0 + w, top + r, fill)
+        text.color = Color.WHITE
+        text.textSize = 23f * s
+        c.drawText("SET", x0 + 14f * s, top + rowH / 2f + 23f * s * 0.36f, text)
+        fill.color = LIME
+        c.drawRect(x0 + w - 70f * s, top + 3f * s, x0 + w - 4f * s, top + rowH - 3f * s, fill)
+        text.color = NAVY
+        text.textSize = 25f * s
+        text.textAlign = Paint.Align.CENTER
+        c.drawText(setNo.toString(), x0 + w - 37f * s, top + rowH / 2f + 25f * s * 0.36f, text)
+        text.textAlign = Paint.Align.LEFT
     }
 
     fun drawScoreboard(c: Canvas, s: Float, rs: RenderState) {

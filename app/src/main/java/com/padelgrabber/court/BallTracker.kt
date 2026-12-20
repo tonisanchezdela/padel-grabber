@@ -17,8 +17,11 @@ class BallTracker {
     /** Una posición de la bola: tiempo del vídeo, punto de la imagen (0..1) y metros de pista. */
     class Obs(val video: Long, val nx: Float, val ny: Float, val cx: Float, val cy: Float, val moving: Boolean)
 
-    /** Se llama (en el hilo de análisis) cuando la bola se para: inicio y fin del punto en ms del vídeo. */
-    @Volatile var onStop: ((startVideo: Long, endVideo: Long) -> Unit)? = null
+    /**
+     * Se llama (en el hilo de análisis) cuando la bola se para: inicio y fin del punto en ms del vídeo
+     * y si se ha quedado en la red (parada junto a la red o colgada en ella).
+     */
+    @Volatile var onStop: ((startVideo: Long, endVideo: Long, atNet: Boolean) -> Unit)? = null
 
     @Volatile var court: CourtModel? = null
         set(v) { synchronized(this) { field = v; mask = null; obs.clear(); track = null } }
@@ -176,11 +179,19 @@ class BallTracker {
             val crossed = sawFar && sawNear
             val start = rallyFrom
             val end = restSince
+            val net = atNet(r)
             endRally()
             cooldownUntil = video + 3000
-            if (crossed && end - start >= 3000) onStop?.invoke(start, end)
+            if ((crossed || net) && end - start >= 3000) onStop?.invoke(start, end, net)
         }
     }
+
+    /**
+     * ¿Bola en la red? Parada al pie de la red o colgada en ella. Colgada, la bola está a cierta altura y,
+     * proyectada sobre el suelo, cae un poco más allá de la red vista desde la cámara: de ahí el margen asimétrico.
+     */
+    private fun atNet(p: PointF): Boolean =
+        p.x in -0.3f..CourtModel.WIDTH + 0.3f && p.y in CourtModel.NET - 1.6f..CourtModel.NET + 0.8f
 
     private fun trim(video: Long) {
         while (obs.isNotEmpty() && video - obs.peekFirst()!!.video > 30_000) obs.removeFirst()

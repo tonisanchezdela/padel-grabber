@@ -92,7 +92,7 @@ private class PieceOverlay(
         c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         val r = shared.renderer
         if (piece.kind == Piece.REPLAY || piece.kind == Piece.REVIEW) {
-            r.drawReplayBadge(c, w, s, if (piece.kind == Piece.REVIEW) "↺ VIDEOARBITRAJE" else "↺ REPETICIÓN")
+            r.drawReplayBadge(c, w, s, if (piece.kind == Piece.REVIEW) "VIDEOARBITRAJE" else "REPETICIÓN")
         }
         if (lowerAlpha > 0 && introP < 0) r.drawLowerThird(c, w, h, s, piece.title, piece.subtitle, lowerAlpha)
         if (wipeP >= 0) r.drawCortinilla(c, w, h, s, "", "", Cortinilla.QUICK, wipeP)

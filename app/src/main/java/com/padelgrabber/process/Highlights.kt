@@ -40,35 +40,17 @@ object Highlights {
         return (if (end - start < 5000) (end - 5000).coerceAtLeast(0) else start) to end
     }
 
-    /** Vídeo del partido con repeticiones intercaladas tras cada juego y en cada videoarbitraje. */
+    /** Vídeo del partido con repeticiones intercaladas (bola en la red) y los videoarbitrajes. */
     fun withReplays(m: Match, videoDurationMs: Long): List<Piece> {
         data class Insert(val at: Long, val piece: Piece)
         val inserts = ArrayList<Insert>()
 
-        val byGame = m.points.groupBy { it.game }
-        for ((_, pts) in byGame) {
-            val last = pts.maxByOrNull { it.tMs } ?: continue
-            val endsGame = Ev.has(last.flags, Ev.GAME)
-            if (!endsGame) continue
-            val best = pts.maxByOrNull { it.durationMs } ?: continue
-            if (best.durationMs < 3000) continue
-            val (s, e) = replayWindow(best)
-            val at = (last.tMs + 2500).coerceAtMost(videoDurationMs)
-            inserts.add(
-                Insert(
-                    at, Piece(
-                        s, e, Piece.REPLAY, "REPETICIÓN",
-                        "Set ${best.set} · Juego ${best.gameInSet} · punto de ${secs(best.durationMs)} s"
-                    )
-                )
-            )
-        }
-        // Cada 5 puntos: los 7 últimos segundos del punto (hasta que se para la bola)
+        // Bola en la red: los 7 últimos segundos del punto. Solo el rótulo «REPETICIÓN», sin más textos.
         for (mk in m.markers.filter { it.type == Marker.REPLAY }) {
             val e = (mk.tMs + 500).coerceAtMost(videoDurationMs)
             val s = (e - 7000).coerceAtLeast(0)
             inserts.add(Insert((mk.tMs + 1500).coerceAtMost(videoDurationMs),
-                Piece(s, e, Piece.REPLAY, "REPETICIÓN", "Punto ${mk.text}")))
+                Piece(s, e, Piece.REPLAY, "", "")))
         }
         for (mk in m.markers.filter { it.type == Marker.REVIEW }) {
             val s = (mk.tMs - 13_000).coerceAtLeast(0)
