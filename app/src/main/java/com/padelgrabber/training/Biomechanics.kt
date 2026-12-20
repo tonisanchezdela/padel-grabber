@@ -434,13 +434,31 @@ class StrokeResult(
     val metrics: Map<Metric, Float>,
     val score: Int,
     val tips: List<String>,
-    val impact: PoseFrame
+    val impact: PoseFrame,
+    /** Dónde acaba la muñeca después del golpe (para dibujar la terminación). */
+    val finish: Pt? = null,
+    val rightHanded: Boolean = true
 ) {
+    /** Foto del golpe guardada en el móvil (ruta del archivo), si la hay. */
+    @Volatile var image: String? = null
+
     fun toJson(): JSONObject {
         val m = JSONObject()
         metrics.forEach { (k, v) -> m.put(k.name, v.toDouble()) }
-        return JSONObject().put("t", t).put("stroke", stroke.name).put("auto", auto)
-            .put("score", score).put("metrics", m)
+        val o = JSONObject().put("t", t).put("stroke", stroke.name).put("auto", auto)
+            .put("score", score).put("metrics", m).put("rh", rightHanded)
+        // Postura en el impacto, en proporción de la foto (0..1), para dibujar la corrección encima
+        val w = impact.width.coerceAtLeast(1).toFloat()
+        val h = impact.height.coerceAtLeast(1).toFloat()
+        val pose = org.json.JSONArray()
+        for (i in 0 until J.COUNT) {
+            val p = impact[i]
+            pose.put(if (p == null) JSONObject.NULL else org.json.JSONArray().put((p.x / w).toDouble()).put((p.y / h).toDouble()))
+        }
+        o.put("pose", pose).put("aspect", (w / h).toDouble())
+        finish?.let { o.put("fin", org.json.JSONArray().put((it.x / w).toDouble()).put((it.y / h).toDouble())) }
+        image?.let { o.put("img", it) }
+        return o
     }
 }
 
@@ -555,7 +573,7 @@ class SwingAnalyzer(
         val auto = fixedStroke == null
         val stroke = fixedStroke ?: classify(metrics, imp)
         val (score, tips) = evaluate(stroke, metrics)
-        return StrokeResult(imp.t, stroke, auto, metrics, score, tips, imp)
+        return StrokeResult(imp.t, stroke, auto, metrics, score, tips, imp, wEnd, rightHanded)
     }
 
     /** Clasificación sencilla cuando no se ha elegido golpe. */

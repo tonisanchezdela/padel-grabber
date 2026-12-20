@@ -15,8 +15,12 @@ class Report(
     val strengths: List<String>,
     val notes: List<String>,
     val prevNota: Float?,
-    val prevByStroke: Map<Stroke, Float>
+    val prevByStroke: Map<Stroke, Float>,
+    /** Cada acción con el golpe que mejor lo enseña (foto + postura) para dibujar la corrección. */
+    val items: List<ActionItem> = emptyList()
 )
+
+class ActionItem(val text: String, val stroke: Stroke, val metric: Metric, val range: Range, val example: JSONObject?)
 
 class StrokeLine(val stroke: Stroke, val count: Int, val nota: Float)
 
@@ -45,7 +49,7 @@ object SessionReport {
             StrokeLine(s, l.size, nota(l))
         }
 
-        class Issue(val ratio: Float, val n: Int, val text: String)
+        class Issue(val ratio: Float, val n: Int, val text: String, val item: ActionItem? = null)
         val issues = ArrayList<Issue>()
         val good = ArrayList<Issue>()
         val notes = ArrayList<String>()
@@ -65,13 +69,18 @@ object SessionReport {
                     val txt = "${stroke.title} · ${metric.label.lowercase()}: fuera de lo recomendado en $out de ${vals.size} golpes " +
                         "(media ${fmt(avg, metric)}, recomendado ${range.text(metric.unit)})." +
                         (if (tip != null) "\n→ $tip" else "")
-                    issues.add(Issue(ratio, vals.size, txt))
+                    // El golpe que más se aleja de lo recomendado (con foto si la hay) para dibujar la corrección
+                    val ex = list.filter { o -> metricOf(o, metric)?.let { !range.contains(it) } == true && o.has("pose") }
+                        .sortedWith(compareByDescending<JSONObject> { it.has("img") }.thenByDescending { range.distance(metricOf(it, metric) ?: 0f) })
+                        .firstOrNull()
+                    issues.add(Issue(ratio, vals.size, txt, ActionItem(txt, stroke, metric, range, ex)))
                 } else if (vals.size >= 3 && ratio <= 0.2f) {
                     good.add(Issue(1f - ratio, vals.size, "${stroke.title}: ${metric.label.lowercase()} bien en ${vals.size - out} de ${vals.size} golpes."))
                 }
             }
         }
-        val actions = issues.sortedWith(compareByDescending<Issue> { it.ratio }.thenByDescending { it.n }).take(5).map { it.text }
+        val top = issues.sortedWith(compareByDescending<Issue> { it.ratio }.thenByDescending { it.n }).take(5)
+        val actions = top.map { it.text }
             .ifEmpty { if (ses.strokes.isEmpty()) emptyList() else listOf("Todo dentro de lo recomendado: sube la intensidad o trabaja otro golpe.") }
         val strengths = good.sortedWith(compareByDescending<Issue> { it.ratio }.thenByDescending { it.n }).take(3).map { it.text }
 
@@ -84,7 +93,8 @@ object SessionReport {
             strengths = strengths,
             notes = notes,
             prevNota = previous?.let { nota(it.strokes) },
-            prevByStroke = prevGroups.mapValues { nota(it.value) }
+            prevByStroke = prevGroups.mapValues { nota(it.value) },
+            items = top.mapNotNull { it.item }
         )
     }
 

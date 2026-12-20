@@ -432,8 +432,16 @@ class LiveTrainingActivity : ComponentActivity(), FrameAnalyzer.Listener {
         }
     }
 
+    /** Fotos de los golpes para el informe. */
+    @Volatile private var photos: StrokePhotos? = null
+
+    override fun onFrame(nv21: ByteArray, width: Int, height: Int, rotation: Int, wallMs: Long) {
+        if (phase == Phase.ACTIVE) photos?.add(nv21, width, height, rotation, wallMs)
+    }
+
     private fun startActive() {
         sessionStart = System.currentTimeMillis()
+        photos = StrokePhotos(this, sessionStart.toString())
         results.clear()
         swing.reset()
         phase = Phase.ACTIVE
@@ -463,6 +471,7 @@ class LiveTrainingActivity : ComponentActivity(), FrameAnalyzer.Listener {
     private fun onStroke(r: StrokeResult) {
         if (phase != Phase.ACTIVE) return
         results.add(r)
+        photos?.let { ph -> Thread { r.image = ph.save(r.t) }.start() }
         resultBox.removeAllViews()
         resultBox.addView(ResultCard.view(this, r, compact = true))
         updateCounter()

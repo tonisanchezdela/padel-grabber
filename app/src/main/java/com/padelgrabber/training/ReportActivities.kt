@@ -67,7 +67,16 @@ class SessionReportActivity : ComponentActivity() {
             }
 
             title("Acciones a tomar", 20f)
-            r.actions.forEachIndexed { i, a -> label("${i + 1}. $a", 15f, Ui.WHITE) }
+            if (r.items.isEmpty()) r.actions.forEachIndexed { i, a -> label("${i + 1}. $a", 15f, Ui.WHITE) }
+            r.items.forEachIndexed { i, it ->
+                label("${i + 1}. ${it.text}", 15f, Ui.WHITE)
+                val ex = it.example
+                if (ex != null && ex.has("pose")) {
+                    addView(CorrectionView(context, ex, it.metric, it.range), lp(8))
+                    label(if (ex.has("img")) "Tu golpe (${it.stroke.title.lowercase()}, ${ex.optInt("score")}/100): en rojo cómo lo haces, en verde cómo tendría que estar."
+                        else "Tu postura en el golpe: en rojo cómo lo haces, en verde cómo tendría que estar.", 12f, Ui.GREY)
+                }
+            }
 
             if (r.strengths.isNotEmpty()) {
                 title("Lo que sale bien", 20f)

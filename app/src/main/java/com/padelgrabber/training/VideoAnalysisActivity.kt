@@ -106,7 +106,12 @@ class VideoAnalysisActivity : ComponentActivity() {
         items.clear()
         results.clear()
         val right = TrainingStore.rightHanded(this)
-        val swing = SwingAnalyzer(right, stroke) { r -> results.add(r) }
+        val photos = StrokePhotos(this, "v" + System.currentTimeMillis())
+        val swing = SwingAnalyzer(right, stroke) { r ->
+            results.add(r)
+            // Foto del impacto para el informe
+            items.lastOrNull { it.t == r.t }?.let { r.image = photos.saveJpeg(r.t, it.jpeg) }
+        }
         thread(name = "pg-video-analysis") {
             val mmr = MediaMetadataRetriever()
             val detector = PoseDetection.getClient(
