@@ -146,7 +146,7 @@ class RecordActivity : ComponentActivity(), FrameAnalyzer.Listener, LiveServer.H
     private var lastServeVideo = -1L
     private var servesConfirmed = 0
     private var serveFlashUntil = 0L
-    // Fin del punto cuando la bola se para; repetición cada 5 puntos; resultado del set a mano
+    // Fin del punto cuando la bola se para; repetición solo si se queda en la red; set nuevo tras 20 s sin movimiento
     private val ball = BallTracker()
     private var lastBallDrawAt = 0L
     private var lastPointEndVideo = -1L

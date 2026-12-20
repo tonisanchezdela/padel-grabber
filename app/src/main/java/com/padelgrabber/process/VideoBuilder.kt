@@ -199,7 +199,7 @@ class VideoBuilder(private val ctx: Context, private val match: Match, private v
     fun buildReplays(output: File, cb: Callback) {
         val vi = info() ?: return cb.onError("No se puede leer el vídeo del partido")
         val pieces = Highlights.withReplays(match, vi.durationMs)
-        if (pieces.none { it.kind != Piece.MAIN }) return cb.onError("No hay puntos largos ni videoarbitrajes que repetir")
+        if (pieces.none { it.kind != Piece.MAIN }) return cb.onError("No hay repeticiones (bola en la red) ni videoarbitrajes")
         run(pieces, vi, output, bitrate = if (vi.height >= 1000) 9_000_000 else 5_000_000, cb = cb)
     }
 

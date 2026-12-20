@@ -31,7 +31,7 @@ object Suscripciones {
         "Detección automática de puntos, saques y autopausa",
         "Videoarbitraje levantando el brazo 3 segundos",
         "Directo por el wifi del club y cámaras extra",
-        "Repeticiones de los puntos más largos y resumen del partido",
+        "Repetición a cámara lenta cuando la bola se queda en la red, marcador por sets y resumen del partido",
         "Subir y descargar tus vídeos en la plataforma"
     ) else listOf(
         "Análisis de tus golpes en directo con la cámara",
