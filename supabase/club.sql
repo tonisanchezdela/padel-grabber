@@ -1069,6 +1069,9 @@ create table if not exists public.puntos (
 );
 create index if not exists puntos_liga_idx on public.puntos (liga_id, user_id);
 create index if not exists puntos_user_idx on public.puntos (user_id, creado desc);
+alter table public.puntos add column if not exists companero uuid references public.profiles(id) on delete set null;
+alter table public.puntos add column if not exists esperado  numeric(4,3);
+alter table public.puntos add column if not exists detalle   text;
 
 alter table public.ligas      enable row level security;
 alter table public.resultados enable row level security;
@@ -1084,6 +1087,27 @@ create policy "ver" on public.puntos for select to authenticated using (user_id 
 grant select on public.ligas, public.resultados, public.puntos to authenticated;
 grant insert, update, delete on public.ligas to authenticated;
 grant update (nivel_victoria, nivel_derrota, puntos_victoria, puntos_derrota) on public.clubs to authenticated;
+
+-- Ranking por fuerza del rival (tipo Elo). Con ranking_modo = 'fijo' se usan los puntos fijos de arriba.
+--   ΔP = K × (resultado − esperado) × pareja × contexto
+--   · esperado: probabilidad de ganar según el nivel de las dos parejas (60 % el fuerte, 40 % el flojo)
+--   · resultado: 1 / 0, o 0,8 / 0,2 si se fue a tres sets
+--   · pareja: ±30 % como mucho; el flojo de una pareja descompensada gana más y pierde menos
+--   · contexto: partido oficial (reto, liga) × elo_oficial; ganar a una pareja de una liga superior × 1,1
+--   En la clasificación: solo los últimos elo_meses meses, cada mes de antigüedad pesa un 15 % menos,
+--   como mucho elo_tope_semana partidos por semana (los mejores) y activo = ha jugado en elo_dias_activo días.
+alter table public.clubs add column if not exists ranking_modo     text not null default 'elo';
+alter table public.clubs add column if not exists elo_k            int  not null default 32;
+alter table public.clubs add column if not exists elo_k_nivel      numeric(4,2) not null default 0.10;
+alter table public.clubs add column if not exists elo_oficial      numeric(3,2) not null default 1.20;
+alter table public.clubs add column if not exists elo_meses        int  not null default 6;
+alter table public.clubs add column if not exists elo_tope_semana  int  not null default 4;
+alter table public.clubs add column if not exists elo_dias_activo  int  not null default 20;
+do $$ begin
+  alter table public.clubs add constraint clubs_ranking_modo_chk check (ranking_modo in ('fijo', 'elo'));
+exception when duplicate_object then null; end $$;
+grant update (ranking_modo, elo_k, elo_k_nivel, elo_oficial, elo_meses, elo_tope_semana, elo_dias_activo) on public.clubs to authenticated;
+alter table public.reservas add column if not exists oficial boolean not null default false;
 
 -- Ligas de ejemplo (una vez por club)
 insert into public.ligas (club_id, nombre, nivel_min, nivel_max, orden)
@@ -1115,31 +1139,90 @@ begin
   delete from public.puntos where reserva_id = p_reserva and tipo = 'partido';
 end $$;
 
+-- Fuerza de una pareja: 60 % el jugador fuerte y 40 % el flojo (al flojo se le ataca más)
+create or replace function public._fuerza_pareja(n1 numeric, n2 numeric) returns numeric
+language sql immutable as $$
+  select case when n2 is null then n1 when n1 is null then n2 else 0.6 * greatest(n1, n2) + 0.4 * least(n1, n2) end
+$$;
+
+-- Probabilidad de que gane la pareja de fuerza fa contra la de fuerza fb (1 punto de nivel ≈ 400 Elo)
+create or replace function public._esperado(fa numeric, fb numeric) returns numeric
+language sql immutable as $$ select 1 / (1 + power(10::numeric, (fb - fa))) $$;
+
 -- Aplica nivel y puntos de un resultado
 create or replace function public._aplicar_resultado(p_reserva uuid)
 returns void language plpgsql security definer set search_path = public as $$
 declare
   res public.resultados; cl public.clubs; r public.reservas;
   u uuid; gana boolean; n0 numeric; n1 numeric; fecha text;
+  mia uuid[]; suya uuid[]; comp uuid; nc numeric; fm numeric; fr numeric;
+  esp numeric; rr numeric; fp numeric; ctx numeric; cruce boolean; dp int; dn numeric; tres boolean; det text; niv jsonb;
 begin
   select * into res from public.resultados where reserva_id = p_reserva;
   if not found then return; end if;
   select * into r from public.reservas where id = p_reserva;
   select * into cl from public.clubs where id = res.club_id;
   fecha := to_char(r.inicio at time zone cl.zona, 'DD/MM');
+
+  if coalesce(cl.ranking_modo, 'elo') = 'fijo' then
+    foreach u in array (res.pareja_a || res.pareja_b) loop
+      gana := (u = any(res.pareja_a)) = (res.ganador = 'A');
+      select nivel into n0 from public.profiles where id = u;
+      n1 := greatest(0, least(7, n0 + case when gana then cl.nivel_victoria else -cl.nivel_derrota end));
+      update public.profiles set nivel = n1 where id = u;
+      if n1 <> n0 then
+        insert into public.niveles_historial (user_id, nivel, motivo)
+        values (u, n1, case when gana then 'Victoria ' else 'Derrota ' end || fecha);
+      end if;
+      insert into public.puntos (club_id, user_id, liga_id, reserva_id, tipo, resultado, puntos, delta_nivel, motivo, creado_por)
+      values (res.club_id, u, public.liga_de(res.club_id, n0), p_reserva, 'partido', case when gana then 'G' else 'P' end,
+              case when gana then cl.puntos_victoria else cl.puntos_derrota end, n1 - n0,
+              case when gana then 'Victoria ' else 'Derrota ' end || fecha, res.registrado_por);
+    end loop;
+    return;
+  end if;
+
+  -- Ranking por fuerza del rival. Todos los cálculos con el nivel de antes del partido.
+  select jsonb_object_agg(id::text, nivel) into niv from public.profiles where id = any(res.pareja_a || res.pareja_b);
+  tres := coalesce(array_length(regexp_split_to_array(trim(coalesce(res.sets, '')), '[ ,;/]+'), 1), 0) >= 3
+          and coalesce(res.sets, '') ~ '\d';
   foreach u in array (res.pareja_a || res.pareja_b) loop
+    if u = any(res.pareja_a) then mia := res.pareja_a; suya := res.pareja_b; else mia := res.pareja_b; suya := res.pareja_a; end if;
     gana := (u = any(res.pareja_a)) = (res.ganador = 'A');
-    select nivel into n0 from public.profiles where id = u;
-    n1 := greatest(0, least(7, n0 + case when gana then cl.nivel_victoria else -cl.nivel_derrota end));
+    n0 := (niv ->> u::text)::numeric;
+    comp := (select x from unnest(mia) x where x <> u limit 1);
+    nc := (niv ->> comp::text)::numeric;
+    fm := public._fuerza_pareja((niv ->> mia[1]::text)::numeric, (niv ->> mia[2]::text)::numeric);
+    fr := public._fuerza_pareja((niv ->> suya[1]::text)::numeric, (niv ->> suya[2]::text)::numeric);
+    esp := public._esperado(fm, fr);
+    rr := case when gana then (case when tres then 0.8 else 1 end) else (case when tres then 0.2 else 0 end) end;
+    fp := 1 + case when nc is null then 0
+                   when gana then greatest(-0.3, least(0.3, (nc - n0) / 2))
+                   else greatest(-0.3, least(0.3, (n0 - nc) / 2)) end;
+    ctx := case when r.oficial then cl.elo_oficial else 1 end;
+    -- Ganar a una pareja de una liga superior a la tuya: un 10 % más
+    cruce := gana and coalesce((select orden from public.ligas where id = public.liga_de(res.club_id, fr)), 0)
+                      > coalesce((select orden from public.ligas where id = public.liga_de(res.club_id, n0)), 0);
+    if cruce then ctx := ctx * 1.1; end if;
+    dp := round(cl.elo_k * (rr - esp) * fp * ctx);
+    dn := round(cl.elo_k_nivel * (rr - esp) * fp * ctx, 2);
+    n1 := greatest(0, least(7, n0 + dn));
     update public.profiles set nivel = n1 where id = u;
     if n1 <> n0 then
       insert into public.niveles_historial (user_id, nivel, motivo)
       values (u, n1, case when gana then 'Victoria ' else 'Derrota ' end || fecha);
     end if;
-    insert into public.puntos (club_id, user_id, liga_id, reserva_id, tipo, resultado, puntos, delta_nivel, motivo, creado_por)
+    det := 'Rival ' || to_char(fr, 'FM0.00') || ' · tu pareja ' || to_char(fm, 'FM0.00') ||
+           ' · probabilidad de ganar ' || round(esp * 100) || ' %' ||
+           case when tres then ' · a tres sets' else '' end ||
+           case when fp <> 1 then ' · pareja ' || case when fp > 1 then '+' else '' end || round((fp - 1) * 100) || ' %' else '' end ||
+           case when r.oficial then ' · oficial ×' || to_char(cl.elo_oficial, 'FM0.00') else '' end ||
+           case when cruce then ' · liga superior ×1,1' else '' end;
+    insert into public.puntos (club_id, user_id, liga_id, reserva_id, tipo, resultado, puntos, delta_nivel, motivo, creado_por,
+                               companero, esperado, detalle)
     values (res.club_id, u, public.liga_de(res.club_id, n0), p_reserva, 'partido', case when gana then 'G' else 'P' end,
-            case when gana then cl.puntos_victoria else cl.puntos_derrota end, n1 - n0,
-            case when gana then 'Victoria ' else 'Derrota ' end || fecha, res.registrado_por);
+            dp, n1 - n0, case when gana then 'Victoria ' else 'Derrota ' end || fecha, res.registrado_por,
+            comp, round(esp, 3), replace(det, '.', ','));
   end loop;
 end $$;
 
@@ -1323,11 +1406,16 @@ begin
   delete from public.puntos where id = p_id;
 end $$;
 
--- Clasificación de una liga: puntos, jugados, ganados y perdidos
+-- Clasificación de una liga: puntos, jugados, ganados y perdidos.
+-- Con el ranking por fuerza del rival: ventana de elo_meses meses, cada mes de antigüedad pesa un 15 % menos,
+-- como mucho elo_tope_semana partidos por semana (los mejores), los inactivos van detrás y, a igualdad,
+-- desempata quien ha ganado con más compañeros distintos en el último mes.
 drop function if exists public.clasificacion(uuid);
 create or replace function public.clasificacion(p_liga uuid)
-returns table (posicion bigint, user_id uuid, nombre text, nivel numeric, puntos bigint, jugados bigint, ganados bigint, perdidos bigint)
+returns table (posicion bigint, user_id uuid, nombre text, nivel numeric, puntos bigint, jugados bigint, ganados bigint, perdidos bigint,
+               activo boolean, companeros bigint, ultimo timestamptz)
 language plpgsql security definer set search_path = public as $$
+declare cl public.clubs;
 begin
   perform public.autoconfirmar_resultados();
   -- Cada jugador solo ve la clasificación de la liga de su nivel actual (el club las ve todas)
@@ -1335,21 +1423,66 @@ begin
      and p_liga is distinct from public.liga_de(public.mi_club(), (select pf.nivel from public.profiles pf where pf.id = auth.uid())) then
     raise exception 'Solo puedes ver la clasificación de tu nivel';
   end if;
+  select * into cl from public.clubs where id = public.mi_club();
+  if coalesce(cl.ranking_modo, 'elo') = 'fijo' then
+    return query
+    with t as (
+      select p.user_id, sum(p.puntos)::bigint as puntos,
+             count(*) filter (where p.tipo = 'partido')::bigint as jugados,
+             count(*) filter (where p.resultado = 'G')::bigint as ganados,
+             count(*) filter (where p.resultado = 'P')::bigint as perdidos,
+             max(p.creado) filter (where p.tipo = 'partido') as ultimo
+      from public.puntos p
+      where p.liga_id = p_liga and p.club_id = cl.id
+      group by p.user_id
+    )
+    select rank() over (order by t.puntos desc, t.ganados desc, t.perdidos asc), t.user_id, pr.nombre, pr.nivel,
+           t.puntos, t.jugados, t.ganados, t.perdidos, true, 0::bigint, t.ultimo
+    from t join public.profiles pr on pr.id = t.user_id
+    order by 1, pr.nombre;
+    return;
+  end if;
   return query
-  with t as (
-    select p.user_id, sum(p.puntos)::bigint as puntos,
-           count(*) filter (where p.tipo = 'partido')::bigint as jugados,
-           count(*) filter (where p.resultado = 'G')::bigint as ganados,
-           count(*) filter (where p.resultado = 'P')::bigint as perdidos
+  with base as (
+    select p.*, greatest(0, 1 - 0.15 * floor(extract(epoch from now() - p.creado) / 86400 / 30)) as peso,
+           row_number() over (partition by p.user_id, date_trunc('week', p.creado), p.tipo order by p.puntos desc) as n_sem
     from public.puntos p
-    where p.liga_id = p_liga and p.club_id = public.mi_club()
-    group by p.user_id
+    where p.liga_id = p_liga and p.club_id = cl.id
+      and (p.tipo = 'ajuste' or p.creado > now() - make_interval(months => cl.elo_meses))
+  ),
+  t as (
+    select b.user_id,
+           round(sum(b.puntos * case when b.tipo = 'ajuste' then 1 else b.peso end)
+                 filter (where b.tipo = 'ajuste' or b.n_sem <= cl.elo_tope_semana))::bigint as puntos,
+           count(*) filter (where b.tipo = 'partido')::bigint as jugados,
+           count(*) filter (where b.resultado = 'G')::bigint as ganados,
+           count(*) filter (where b.resultado = 'P')::bigint as perdidos,
+           count(distinct b.companero) filter (where b.resultado = 'G' and b.creado > now() - interval '30 days')::bigint as companeros,
+           max(b.creado) filter (where b.tipo = 'partido') as ultimo
+    from base b group by b.user_id
+  ),
+  u as (
+    select t.*, coalesce(t.ultimo > now() - make_interval(days => cl.elo_dias_activo), false) as activo from t
   )
-  select rank() over (order by t.puntos desc, t.ganados desc, t.perdidos asc), t.user_id, pr.nombre, pr.nivel,
-         t.puntos, t.jugados, t.ganados, t.perdidos
-  from t join public.profiles pr on pr.id = t.user_id
+  select rank() over (order by u.activo desc, u.puntos desc, u.companeros desc, u.ganados desc, u.perdidos asc), u.user_id, pr.nombre, pr.nivel,
+         coalesce(u.puntos, 0), u.jugados, u.ganados, u.perdidos, u.activo, u.companeros, u.ultimo
+  from u join public.profiles pr on pr.id = u.user_id
   order by 1, pr.nombre;
 end $$;
+
+-- El club marca una partida como oficial (reto de ranking, liga): sus puntos valen más
+create or replace function public.marcar_oficial(p_reserva uuid, p_oficial boolean)
+returns void language plpgsql security definer set search_path = public as $$
+declare c uuid; hay boolean;
+begin
+  select club_id into c from public.reservas where id = p_reserva;
+  if not public.es_staff(c) then raise exception 'Solo el club puede marcar partidos oficiales'; end if;
+  update public.reservas set oficial = p_oficial where id = p_reserva;
+  -- Si ya tenía resultado confirmado, se recalcula
+  select exists (select 1 from public.resultados where reserva_id = p_reserva and estado = 'confirmado') into hay;
+  if hay then perform public._revertir_resultado(p_reserva); perform public._aplicar_resultado(p_reserva); end if;
+end $$;
+grant execute on function public.marcar_oficial(uuid, boolean) to authenticated;
 
 grant execute on function public.liga_de(uuid, numeric) to authenticated;
 grant execute on function public.registrar_resultado(uuid, uuid[], uuid[], text, text) to authenticated;

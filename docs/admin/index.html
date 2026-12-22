@@ -374,6 +374,7 @@
       if (tit.length < 2) { box.innerHTML = h + '<p>Hacen falta al menos dos jugadores con cuenta.</p>'; return; }
       h += '<div class="row"><b style="color:#fff">Pareja A</b>' + sel('ra1', A[0]) + sel('ra2', A[1]) + '</div><div class="row" style="margin-top:6px"><b style="color:#fff">Pareja B</b>' + sel('rb1', B[0]) + sel('rb2', B[1]) + '</div>' +
         '<div class="row" style="margin-top:6px"><select id="rg"><option value="A">Ganó la pareja A</option><option value="B">Ganó la pareja B</option></select><input id="rsets" placeholder="Marcador, p. ej. 6-4 3-6 7-5" value="' + esc(res && res.sets || '') + '"></div>' +
+        '<label class="row" style="margin-top:6px;color:#fff"><input type="checkbox" id="roficial"' + (b.oficial ? ' checked' : '') + '> Partido oficial (reto de ranking, liga): sus puntos valen más</label>' +
         '<p class="row"><button class="btn lime" id="rsave">' + (res ? 'Corregir resultado' : 'Guardar resultado') + '</button>' +
         (res && res.estado === 'pendiente' ? '<button class="btn" id="rconf">Confirmar</button>' : '') + (res ? '<button class="btn red" id="ranul">Anular resultado</button>' : '') + '</p>' +
         '<p class="muted">Lo que guarda el club queda confirmado al momento y recalcula nivel y puntos.</p>';
@@ -382,7 +383,10 @@
       function after(m) { closeModal(); toast(m); players = null; go(tab); }
       $id('rsave').onclick = function () {
         var pa = [val('ra1'), val('ra2')].filter(Boolean), pb = [val('rb1'), val('rb2')].filter(Boolean);
-        rpc('registrar_resultado', { p_reserva: b.id, p_pareja_a: pa, p_pareja_b: pb, p_ganador: val('rg'), p_sets: val('rsets') }).then(function () { after('Resultado guardado'); }).catch(fail);
+        var of = $id('roficial').checked;
+        (of !== !!b.oficial ? rpc('marcar_oficial', { p_reserva: b.id, p_oficial: of }) : Promise.resolve())
+          .then(function () { return rpc('registrar_resultado', { p_reserva: b.id, p_pareja_a: pa, p_pareja_b: pb, p_ganador: val('rg'), p_sets: val('rsets') }); })
+          .then(function () { after('Resultado guardado'); }).catch(fail);
       };
       if ($id('rconf')) $id('rconf').onclick = function () { rpc('confirmar_resultado', { p_reserva: b.id }).then(function () { after('Resultado confirmado'); }).catch(fail); };
       if ($id('ranul')) $id('ranul').onclick = function () { if (confirm('¿Anular el resultado? Se deshacen los cambios de nivel y puntos.')) rpc('anular_resultado', { p_reserva: b.id }).then(function () { after('Resultado anulado'); }).catch(fail); };
@@ -1217,9 +1221,9 @@
       sb.from('ligas').select('*').eq('club_id', club.id).order('orden').then(q),
       sb.from('resultados').select('*, reservas(inicio,pistas(nombre))').eq('club_id', club.id).eq('estado', 'pendiente').order('creado').then(q),
       loadPlayers(),
-      sb.from('clubs').select('nivel_victoria,nivel_derrota,puntos_victoria,puntos_derrota').eq('id', club.id).single().then(q)
+      sb.from('clubs').select('nivel_victoria,nivel_derrota,puntos_victoria,puntos_derrota,ranking_modo,elo_k,elo_k_nivel,elo_oficial,elo_meses,elo_tope_semana,elo_dias_activo').eq('id', club.id).single().then(q)
     ]).then(function (r) {
-      var ligas = r[0], pend = r[1], reglas = r[3];
+      var ligas = r[0], pend = r[1], reglas = r[3], E = reglas.ranking_modo !== 'fijo';
       if (!ligaSel || !ligas.some(function (l) { return l.id === ligaSel; })) ligaSel = ligas.length ? ligas[0].id : null;
       return (ligaSel ? rpc('clasificacion', { p_liga: ligaSel }) : Promise.resolve([])).then(function (rows) {
         rows = rows || [];
@@ -1230,21 +1234,37 @@
               '</td><td class="muted">puesto por ' + esc(playerName(x.registrado_por)) + ' · ' + fdt(x.creado) + '</td><td><button class="btn small lime" data-conf="' + x.reserva_id + '">Confirmar</button> <button class="btn small" data-open="' + x.reserva_id + '">Abrir</button></td></tr>';
           }).join('') + '</table><p class="muted">Si nadie de la otra pareja responde en 24 horas, se confirman solos.</p></div>' : '') +
           '<div class="tabs2" id="lg">' + ligas.map(function (l) { return '<button class="btn' + (l.id === ligaSel ? ' on' : '') + '" data-l="' + l.id + '">' + esc(l.nombre) + (l.activa ? '' : ' (oculta)') + '</button>'; }).join('') + '</div>' +
-          '<div class="card" style="overflow-x:auto"><div class="row"><h3 style="margin:0">Tabla</h3><button class="btn small" id="cexp" style="margin-left:auto">Exportar a Excel</button></div><table><tr><th>#</th><th>Jugador</th><th>Nivel</th><th>Puntos</th><th>PJ</th><th>PG</th><th>PP</th><th></th></tr>' +
+          '<div class="card" style="overflow-x:auto"><div class="row"><h3 style="margin:0">Tabla</h3><span class="muted" style="margin-left:10px">' +
+            (E ? 'Ranking por fuerza del rival · últimos ' + reglas.elo_meses + ' meses · máx. ' + reglas.elo_tope_semana + ' partidos/semana' : 'Puntos fijos por partido') + '</span>' +
+            '<button class="btn small" id="cexp" style="margin-left:auto">Exportar a Excel</button></div><table><tr><th>#</th><th>Jugador</th><th>Nivel</th><th>Puntos</th><th>PJ</th><th>PG</th><th>PP</th>' +
+            (E ? '<th title="Compañeros distintos con los que ha ganado en el último mes (desempate)">Comp.</th><th>Estado</th>' : '') + '<th></th></tr>' +
           rows.map(function (x) {
-            return '<tr><td>' + x.posicion + '</td><td><b>' + esc(x.nombre) + '</b></td><td>' + Number(x.nivel).toFixed(2) + '</td><td><b class="pos">' + x.puntos + '</b></td><td>' + x.jugados +
-              '</td><td>' + x.ganados + '</td><td>' + x.perdidos + '</td><td><button class="btn small" data-u="' + x.user_id + '">Editar puntos</button> <button class="btn small" data-ficha="' + x.user_id + '">Ficha</button></td></tr>';
+            return '<tr' + (E && !x.activo ? ' style="opacity:.55"' : '') + '><td>' + x.posicion + '</td><td><b>' + esc(x.nombre) + '</b></td><td>' + Number(x.nivel).toFixed(2) + '</td><td><b class="pos">' + x.puntos + '</b></td><td>' + x.jugados +
+              '</td><td>' + x.ganados + '</td><td>' + x.perdidos + '</td>' +
+              (E ? '<td>' + (x.companeros || 0) + '</td><td>' + (x.activo ? '<span class="pill lime">activo</span>' : '<span class="pill">inactivo</span>') + '</td>' : '') + '<td><button class="btn small" data-u="' + x.user_id + '">Editar puntos</button> <button class="btn small" data-ficha="' + x.user_id + '">Ficha</button></td></tr>';
           }).join('') + '</table>' + (rows.length ? '' : '<p class="muted">Todavía no hay puntos en esta liga.</p>') + '</div>' +
           '<div class="card"><h3 style="margin-top:0">Sumar o restar puntos a un jugador</h3><div class="row"><select id="ajp" style="flex:1">' + playerOptions() + '</select>' +
           '<select id="ajl">' + ligas.map(function (l) { return '<option value="' + l.id + '"' + (l.id === ligaSel ? ' selected' : '') + '>' + esc(l.nombre) + '</option>'; }).join('') + '</select>' +
           '<input id="ajn" type="number" step="1" placeholder="+/- puntos" style="width:110px"><input id="ajm" placeholder="Motivo" style="flex:1"><button class="btn lime" id="ajok">Aplicar</button></div></div>';
         if (isAdmin()) {
           h += '<div class="grid2"><div class="card"><h3 style="margin-top:0">Reglas de puntuación</h3>' +
+            '<label>Sistema</label><select id="rmodo"><option value="elo">Ranking por fuerza del rival (recomendado)</option><option value="fijo">Puntos fijos por partido</option></select>' +
+            '<div id="relo"' + (E ? '' : ' style="display:none"') + '>' +
+            '<p class="muted">Cada partido: puntos = K × (resultado − probabilidad de ganar) × pareja × contexto. La probabilidad sale del nivel de las dos parejas ' +
+            '(60 % el jugador fuerte y 40 % el flojo). A tres sets cuenta 0,8 / 0,2. El flojo de una pareja descompensada gana más y pierde menos (±30 % como mucho). ' +
+            'Ganar a una pareja de una liga superior: ×1,1.</p>' +
+            '<label>Puntos en juego por partido (K)</label><input id="ek" type="number" step="1" value="' + reglas.elo_k + '">' +
+            '<label>Nivel en juego por partido</label><input id="ekn" type="number" step="0.01" value="' + reglas.elo_k_nivel + '">' +
+            '<label>Multiplicador de partido oficial (reto, liga)</label><input id="eof" type="number" step="0.05" value="' + reglas.elo_oficial + '">' +
+            '<label>Meses que cuentan en la clasificación (cada mes pesa un 15 % menos)</label><input id="eme" type="number" step="1" value="' + reglas.elo_meses + '">' +
+            '<label>Partidos por semana que cuentan como mucho (los mejores)</label><input id="ets" type="number" step="1" value="' + reglas.elo_tope_semana + '">' +
+            '<label>Días sin jugar para pasar a inactivo</label><input id="eda" type="number" step="1" value="' + reglas.elo_dias_activo + '"></div>' +
+            '<div id="rfijo"' + (E ? ' style="display:none"' : '') + '>' +
             '<label>Nivel que suma una victoria</label><input id="nv" type="number" step="0.01" value="' + reglas.nivel_victoria + '">' +
             '<label>Nivel que resta una derrota</label><input id="nd" type="number" step="0.01" value="' + reglas.nivel_derrota + '">' +
             '<label>Puntos de clasificación por victoria</label><input id="pv" type="number" step="1" value="' + reglas.puntos_victoria + '">' +
-            '<label>Puntos de clasificación por derrota</label><input id="pd" type="number" step="1" value="' + reglas.puntos_derrota + '">' +
-            '<p><button class="btn lime" id="rgsave">Guardar reglas</button></p><p class="muted">Se aplican a los resultados que se confirmen a partir de ahora.</p></div>' +
+            '<label>Puntos de clasificación por derrota</label><input id="pd" type="number" step="1" value="' + reglas.puntos_derrota + '"></div>' +
+            '<p><button class="btn lime" id="rgsave">Guardar reglas</button></p><p class="muted">Se aplican a los resultados que se confirmen a partir de ahora. La clasificación (meses, tope semanal, activos) cambia al momento.</p></div>' +
             '<div class="card"><h3 style="margin-top:0">Ligas</h3><table><tr><th>Nombre</th><th>Desde</th><th>Hasta</th><th>Orden</th><th>Visible</th><th></th></tr>' + ligas.map(function (l) {
               return '<tr><td><input class="ln" value="' + esc(l.nombre) + '" style="width:130px"></td><td><input class="lmin" type="number" step="0.25" value="' + l.nivel_min + '" style="width:75px"></td>' +
                 '<td><input class="lmax" type="number" step="0.25" value="' + (l.nivel_max == null ? '' : l.nivel_max) + '" placeholder="∞" style="width:75px"></td><td><input class="lo" type="number" value="' + l.orden + '" style="width:60px"></td>' +
@@ -1258,13 +1278,19 @@
         };
         $id('cexp').onclick = function () {
           var l = ligas.find(function (x) { return x.id === ligaSel; });
-          csv('clasificacion-' + (l ? l.nombre : ''), [['Puesto', 'Jugador', 'Nivel', 'Puntos', 'Jugados', 'Ganados', 'Perdidos']].concat(rows.map(function (x) {
-            return [x.posicion, x.nombre, String(x.nivel).replace('.', ','), x.puntos, x.jugados, x.ganados, x.perdidos]; })));
+          csv('clasificacion-' + (l ? l.nombre : ''), [['Puesto', 'Jugador', 'Nivel', 'Puntos', 'Jugados', 'Ganados', 'Perdidos', 'Compañeros', 'Estado']].concat(rows.map(function (x) {
+            return [x.posicion, x.nombre, String(x.nivel).replace('.', ','), x.puntos, x.jugados, x.ganados, x.perdidos, x.companeros || 0, x.activo === false ? 'inactivo' : 'activo']; })));
         };
         if (isAdmin()) {
+          $id('rmodo').value = E ? 'elo' : 'fijo';
+          $id('rmodo').onchange = function () { var e = val('rmodo') === 'elo'; $id('relo').style.display = e ? '' : 'none'; $id('rfijo').style.display = e ? 'none' : ''; };
           $id('rgsave').onclick = function () {
-            sb.from('clubs').update({ nivel_victoria: parseFloat(val('nv')) || 0, nivel_derrota: parseFloat(val('nd')) || 0, puntos_victoria: parseInt(val('pv'), 10) || 0, puntos_derrota: parseInt(val('pd'), 10) || 0 })
-              .eq('id', club.id).then(q).then(function () { toast('Reglas guardadas'); }).catch(fail);
+            function n(id, d) { var v = parseFloat(val(id)); return isNaN(v) ? d : v; }
+            sb.from('clubs').update({ ranking_modo: val('rmodo'),
+              nivel_victoria: n('nv', 0), nivel_derrota: n('nd', 0), puntos_victoria: Math.round(n('pv', 0)), puntos_derrota: Math.round(n('pd', 0)),
+              elo_k: Math.max(1, Math.round(n('ek', 32))), elo_k_nivel: Math.max(0, n('ekn', 0.1)), elo_oficial: Math.max(1, n('eof', 1.2)),
+              elo_meses: Math.max(1, Math.round(n('eme', 6))), elo_tope_semana: Math.max(1, Math.round(n('ets', 4))), elo_dias_activo: Math.max(1, Math.round(n('eda', 20))) })
+              .eq('id', club.id).then(q).then(function () { toast('Reglas guardadas'); go('clasif'); }).catch(fail);
           };
           $id('ladd').onclick = function () {
             sb.from('ligas').insert({ club_id: club.id, nombre: 'Nueva liga', nivel_min: 0, nivel_max: null, orden: ligas.length }).then(q).then(function () { go('clasif'); }).catch(fail);
@@ -1294,7 +1320,7 @@
     sb.from('puntos').select('*').eq('user_id', uid).order('creado', { ascending: false }).then(q).then(function (rows) {
       var opts = function (v) { return '<option value="">Sin liga</option>' + ligas.map(function (l) { return '<option value="' + l.id + '"' + (l.id === v ? ' selected' : '') + '>' + esc(l.nombre) + '</option>'; }).join(''); };
       modal('<h2>Puntos de ' + esc(playerName(uid)) + '</h2><table><tr><th>Fecha</th><th>Motivo</th><th>Liga</th><th>Puntos</th><th></th></tr>' + rows.map(function (x) {
-        return '<tr><td class="muted">' + fdt(x.creado) + '</td><td><input class="pm" value="' + esc(x.motivo || '') + '" style="width:150px"></td><td><select class="pl">' + opts(x.liga_id) + '</select></td>' +
+        return '<tr><td class="muted">' + fdt(x.creado) + '</td><td><input class="pm" value="' + esc(x.motivo || '') + '" style="width:150px">' + (x.detalle ? '<div class="muted" style="font-size:12px;max-width:320px">' + esc(x.detalle) + '</div>' : '') + '</td><td><select class="pl">' + opts(x.liga_id) + '</select></td>' +
           '<td><input class="pp" type="number" value="' + x.puntos + '" style="width:70px"></td><td><button class="btn small" data-psave="' + x.id + '">Guardar</button> <button class="btn small red" data-pdel="' + x.id + '">✕</button></td></tr>';
       }).join('') + '</table>' + (rows.length ? '' : '<p class="muted">Sin puntos.</p>') +
         '<p class="muted">Borrar una fila de un partido solo quita esos puntos; para deshacer también el nivel, anula el resultado desde la partida.</p><p><button class="btn" id="lx">Cerrar</button></p>');

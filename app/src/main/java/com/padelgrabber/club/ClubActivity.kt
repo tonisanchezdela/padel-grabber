@@ -705,26 +705,53 @@ class ClubActivity : ComponentActivity() {
             val ligas = objs(ClubApi.list("ligas?select=*&activa=eq.true&club_id=eq.${me.club.id}&order=orden"))
             val mia = ligas.firstOrNull { me.nivel >= it.optDouble("nivel_min") && (it.isNull("nivel_max") || me.nivel < it.optDouble("nivel_max")) }
             val rows = if (mia == null) emptyList() else objs(JSONArray(ClubApi.rpc("clasificacion", JSONObject().put("p_liga", mia.getString("id")))))
-            Triple(me, mia, rows)
-        }, failScreen("Clasificación")) { (me, mia, rows) ->
+            val reglas = objs(ClubApi.list("clubs?select=ranking_modo,elo_meses,elo_tope_semana,elo_dias_activo&id=eq.${me.club.id}")).firstOrNull() ?: JSONObject()
+            val mis = objs(ClubApi.list("puntos?select=puntos,motivo,detalle,delta_nivel,tipo,creado&user_id=eq.${ClubApi.q(uid)}&order=creado.desc&limit=10"))
+            listOf(me, mia, rows, reglas, mis)
+        }, failScreen("Clasificación")) { r ->
+            val me = r[0] as Me
+            val mia = r[1] as JSONObject?
+            @Suppress("UNCHECKED_CAST") val rows = r[2] as List<JSONObject>
+            val reglas = r[3] as JSONObject
+            @Suppress("UNCHECKED_CAST") val mis = r[4] as List<JSONObject>
+            val elo = reglas.optString("ranking_modo", "elo") != "fijo"
             screen {
                 title("Clasificación")
                 if (mia == null) { label("Tu nivel (${String.format(Fmt.ES, "%.2f", me.nivel)}) todavía no tiene liga en el club.", 15f, Ui.WHITE); return@screen }
                 title("Liga ${mia.optString("nombre")}", 19f)
-                label("La liga de tu nivel (${String.format(Fmt.ES, "%.2f", me.nivel)}). Ganar suma puntos; perder no puntúa. Si cambias de nivel, pasas a otra liga.")
+                label("La liga de tu nivel (${String.format(Fmt.ES, "%.2f", me.nivel)}). Si cambias de nivel, pasas a otra liga. " +
+                    if (elo) "Los puntos dependen del rival: ganar a una pareja mejor suma mucho y a una peor poco; perder con una peor resta más. " +
+                        "Si tu compañero tiene más nivel, ganas algo más y pierdes algo menos. A tres sets cuenta un poco menos y los partidos oficiales valen más. " +
+                        "Cuentan los últimos ${reglas.optInt("elo_meses", 6)} meses (cada mes pesa un 15 % menos), como mucho ${reglas.optInt("elo_tope_semana", 4)} partidos por semana, " +
+                        "y para estar activo hay que jugar al menos cada ${reglas.optInt("elo_dias_activo", 20)} días."
+                    else "Ganar suma puntos; perder no puntúa.")
                 val yo = rows.firstOrNull { it.optString("user_id") == uid }
                 if (yo != null) card {
                     text("Tu puesto: ${yo.optInt("posicion")}º · ${yo.optInt("puntos")} puntos", 18f, Ui.LIME, bold = true)
                     text("${yo.optInt("jugados")} jugados · ${yo.optInt("ganados")} ganados · ${yo.optInt("perdidos")} perdidos", 14f, Ui.GREY)
+                    if (elo && !yo.optBoolean("activo", true)) text("Inactivo: juega para volver a subir", 14f, 0xFFFF6B6B.toInt(), bold = true)
                 }
                 if (rows.isEmpty()) label("Todavía no hay partidos puntuados en tu liga.")
                 else card {
                     text("#   Jugador · Pts · PJ · PG · PP", 13f, Ui.GREY, bold = true)
                     for (x in rows) {
                         val mine = x.optString("user_id") == uid
+                        val inactivo = elo && !x.optBoolean("activo", true)
                         text("${x.optInt("posicion")}.  ${x.optString("nombre")} (${String.format(Fmt.ES, "%.2f", x.optDouble("nivel"))}) · " +
-                            "${x.optInt("puntos")} pts · ${x.optInt("jugados")} · ${x.optInt("ganados")} · ${x.optInt("perdidos")}",
-                            15f, if (mine) Ui.LIME else Ui.WHITE, bold = mine)
+                            "${x.optInt("puntos")} pts · ${x.optInt("jugados")} · ${x.optInt("ganados")} · ${x.optInt("perdidos")}" + if (inactivo) " · inactivo" else "",
+                            15f, if (mine) Ui.LIME else if (inactivo) Ui.GREY else Ui.WHITE, bold = mine)
+                    }
+                }
+                if (mis.isNotEmpty()) {
+                    title("Tus últimos puntos", 17f)
+                    for (x in mis) card {
+                        val p = x.optInt("puntos")
+                        val motivo = x.optString("motivo").ifBlank { if (x.optString("tipo") == "ajuste") "Ajuste del club" else "Partido" }
+                        text("$motivo · ${if (p > 0) "+" else ""}$p", 16f, if (p >= 0) Ui.LIME else 0xFFFF6B6B.toInt(), bold = true)
+                        val det = if (x.isNull("detalle")) "" else x.optString("detalle")
+                        if (det.isNotBlank()) text(det, 13f, Ui.GREY)
+                        val dn = x.optDouble("delta_nivel", 0.0)
+                        if (dn != 0.0) text("Nivel ${if (dn > 0) "+" else ""}${String.format(Fmt.ES, "%.2f", dn)}", 13f, Ui.GREY)
                     }
                 }
                 label("Pon el resultado de tus partidos en «Mis partidas» › Partidos anteriores.", 13f, Ui.GREY)
