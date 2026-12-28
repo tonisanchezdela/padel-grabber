@@ -2436,3 +2436,74 @@ grant execute on function public.generar_cuadro(uuid) to authenticated;
 grant execute on function public.resultado_torneo(uuid, text, text) to authenticated;
 
 notify pgrst, 'reload schema';
+
+-- ---------------------------------------------------------------- USUARIOS DEL MASTER
+-- Como mucho max_gestores cuentas con acceso al MASTER (administración + recepción), 3 por defecto.
+
+alter table public.clubs add column if not exists max_gestores int not null default 3;
+
+create or replace function public._gestores(c uuid) returns int
+language sql stable security definer set search_path = public as $$
+  select count(*)::int from public.profiles where club_id = c and rol in ('admin', 'recepcion')
+$$;
+
+-- Plazas: usadas, máximo y las que quedan
+create or replace function public.plazas_gestion()
+returns table (usados int, maximo int, quedan int)
+language plpgsql security definer set search_path = public as $$
+declare c uuid := public.mi_club(); m int;
+begin
+  if not public.es_staff(c) then raise exception 'Solo el club'; end if;
+  select max_gestores into m from public.clubs where id = c;
+  return query select public._gestores(c), m, greatest(0, m - public._gestores(c));
+end $$;
+
+-- Lista de usuarios del MASTER
+create or replace function public.usuarios_gestion()
+returns table (id uuid, nombre text, email text, rol text, creado timestamptz)
+language plpgsql security definer set search_path = public as $$
+declare c uuid := public.mi_club();
+begin
+  if not public.es_staff(c) then raise exception 'Solo el club'; end if;
+  return query select p.id, p.nombre, coalesce(p.email, u.email::text), p.rol, p.creado
+    from public.profiles p left join auth.users u on u.id = p.id
+    where p.club_id = c and p.rol in ('admin', 'recepcion') order by p.creado;
+end $$;
+
+-- Cambiar rol (con el tope de usuarios del MASTER)
+create or replace function public.cambiar_rol(p_user uuid, p_rol text)
+returns void language plpgsql security definer set search_path = public as $$
+declare c uuid; antes text; m int;
+begin
+  select club_id, rol into c, antes from public.profiles where id = p_user;
+  if not public.es_admin(c) then raise exception 'Solo la administración puede cambiar roles'; end if;
+  if p_rol not in ('jugador', 'recepcion', 'admin') then raise exception 'Rol no válido'; end if;
+  if p_user = auth.uid() and p_rol <> 'admin' then raise exception 'No puedes quitarte a ti el rol de administración'; end if;
+  if antes = 'jugador' and p_rol in ('admin', 'recepcion') then
+    select max_gestores into m from public.clubs where id = c;
+    if public._gestores(c) >= m then
+      raise exception 'Ya hay % usuarios del MASTER (el máximo): quita uno para añadir otro', m;
+    end if;
+  end if;
+  update public.profiles set rol = p_rol where id = p_user;
+end $$;
+
+-- Dar acceso al MASTER a una cuenta por su correo. Devuelve las plazas que quedan.
+create or replace function public.dar_rol_gestion(p_email text, p_rol text)
+returns int language plpgsql security definer set search_path = public as $$
+declare c uuid := public.mi_club(); u uuid; m int;
+begin
+  if not public.es_admin(c) then raise exception 'Solo la administración puede añadir usuarios'; end if;
+  if p_rol not in ('recepcion', 'admin') then raise exception 'Rol no válido'; end if;
+  select p.id into u from public.profiles p left join auth.users au on au.id = p.id
+   where p.club_id = c and lower(coalesce(au.email, p.email)) = lower(trim(p_email)) limit 1;
+  if u is null then raise exception 'Ese correo todavía no tiene cuenta en el club'; end if;
+  perform public.cambiar_rol(u, p_rol);
+  select max_gestores into m from public.clubs where id = c;
+  return greatest(0, m - public._gestores(c));
+end $$;
+
+revoke execute on function public._gestores(uuid) from public, anon, authenticated;
+grant execute on function public.plazas_gestion() to authenticated;
+grant execute on function public.usuarios_gestion() to authenticated;
+grant execute on function public.dar_rol_gestion(text, text) to authenticated;

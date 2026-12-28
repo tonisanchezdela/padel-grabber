@@ -99,7 +99,7 @@
     ['inicio', 'Inicio'], ['reservas', 'Planificación'], ['partidas', 'Partidas'], ['clasif', 'Clasificación'], ['torneos', 'Torneos'], ['entrenos', 'Entrenamientos'], ['suscripciones', 'Suscripciones'], ['domotica', 'Domótica'], ['abiertas', 'Partidas abiertas'],
     ['socios', 'Clientes'], ['economia', 'Economía'], ['pagos', 'Pagos y recargas'], ['mensajes', 'Mensajería'],
     ['correos', 'Correos'], ['multimedia', 'Multimedia'], ['noticias', 'Noticias'], ['promos', 'Promociones'],
-    ['catalogo', 'Pistas y precios'], ['club', 'Club']
+    ['catalogo', 'Pistas y precios'], ['usuarios', 'Usuarios del MASTER'], ['club', 'Club']
   ];
 
   // ---------------------------------------------------------------- utilidades
@@ -163,7 +163,7 @@
       '<p class="row"><button class="btn lime" id="lb">Entrar</button>' +
       '<button class="btn" id="lr">Crear cuenta</button></p>' +
       '<p><a href="#" id="lf">He olvidado mi contraseña</a></p>' +
-      '<p class="muted">Las cuentas nuevas entran como jugador: la administración les da después el rol de recepción o de administrador (Clientes › ficha).</p></div>';
+      '<p class="muted">Las cuentas nuevas entran como jugador. Para dar acceso al MASTER (máximo 3 usuarios), la administración los crea en «Usuarios del MASTER».</p></div>';
     document.getElementById('lb').onclick = function () {
       sb.auth.signInWithPassword({ email: val('le').trim(), password: val('lp') }).then(function (r) {
         if (r.error) return showLogin(r.error.message === 'Invalid login credentials' ? 'Correo o contraseña incorrectos' : r.error.message);
@@ -225,7 +225,7 @@
 
   function drawNav() {
     var n = document.getElementById('nav');
-    n.innerHTML = TABS.filter(function (t) { return isAdmin() || ['catalogo', 'club'].indexOf(t[0]) < 0; })
+    n.innerHTML = TABS.filter(function (t) { return isAdmin() || ['catalogo', 'club', 'usuarios'].indexOf(t[0]) < 0; })
       .map(function (t) { return '<button data-t="' + t[0] + '"' + (t[0] === tab || (tab === 'ficha' && t[0] === 'socios') ? ' class="on"' : '') + '>' + t[1] + '</button>'; }).join('');
     n.onclick = function (e) { var b = e.target.closest('button'); if (b) go(b.getAttribute('data-t')); };
   }
@@ -236,7 +236,7 @@
     app.innerHTML = '<p class="muted">Cargando…</p>';
     var f = { inicio: inicio, reservas: reservas, partidas: partidas, clasif: clasif, torneos: torneos, entrenos: entrenos, suscripciones: suscripciones, domotica: domotica, abiertas: abiertas, socios: socios, economia: economia,
       mensajes: mensajes, correos: correos, multimedia: multimedia, noticias: noticias, promos: promos, catalogo: catalogo,
-      pagos: pagos, club: clubData, ficha: function () { return ficha(fichaId); } }[t];
+      pagos: pagos, club: clubData, usuarios: usuarios, ficha: function () { return ficha(fichaId); } }[t];
     Promise.resolve().then(f).catch(function (e) {
       var m = (e && e.message) || String(e);
       if (/Could not find the function|schema cache|does not exist/i.test(m))
@@ -1758,6 +1758,53 @@
         duracion_min: parseInt(val('kdu'), 10) || 90, horas_cancelacion: parseInt(val('kh'), 10) || 0, permitir_saldo_negativo: document.getElementById('kneg').checked };
       sb.from('clubs').update(upd).eq('id', c.id).select().single().then(q).then(function (n) { club = n; toast('Guardado'); }).catch(fail);
     };
+  }
+
+  // ---------------------------------------------------------------- usuarios del MASTER (máximo 3)
+  function usuarios() {
+    return Promise.all([rpc('usuarios_gestion'), rpc('plazas_gestion')]).then(function (r) {
+      var us = r[0] || [], pl = (r[1] || [])[0] || { usados: us.length, maximo: 3, quedan: 0 };
+      var rolTxt = { admin: 'Administración', recepcion: 'Recepción' };
+      app.innerHTML = '<h2>Usuarios del MASTER</h2>' +
+        '<div class="card"><div class="row"><div><div class="muted">Plazas</div><div style="font-size:26px;font-weight:800">' + pl.usados + ' de ' + pl.maximo + '</div></div>' +
+        '<div style="margin-left:auto;text-align:right"><div class="muted">Quedan</div><div style="font-size:26px;font-weight:800" class="' + (pl.quedan ? 'pos' : 'neg') + '">' + pl.quedan + '</div></div></div></div>' +
+        '<div class="card"><table><tr><th>Nombre</th><th>Correo</th><th>Rol</th><th></th></tr>' + us.map(function (u) {
+          return '<tr><td><b>' + esc(u.nombre) + '</b></td><td>' + esc(u.email || '') + '</td><td>' + esc(rolTxt[u.rol] || u.rol) + '</td><td>' +
+            (u.id === me.id ? '<span class="muted">tú</span>' : '<button class="btn small" data-quitar="' + u.id + '">Quitar acceso</button>') + '</td></tr>';
+        }).join('') + '</table></div>' +
+        '<div class="card"><h3 style="margin-top:0">Nuevo usuario</h3>' +
+        (pl.quedan ? '<p class="muted">Tendrá acceso al MASTER con el rol que elijas. Si el correo ya tiene cuenta en la app, se usa esa (la contraseña no cambia).</p>' +
+          '<label>Nombre</label><input id="un" style="width:100%"><label>Correo</label><input id="ue" type="email" style="width:100%">' +
+          '<label>Contraseña (mínimo 6 caracteres)</label><input id="up" type="password" style="width:100%">' +
+          '<label>Rol</label><select id="ur"><option value="admin">Administración (todas las opciones)</option><option value="recepcion">Recepción</option></select>' +
+          '<p><button class="btn lime" id="uok">Crear usuario</button></p>'
+          : '<p class="neg">Ya están las ' + pl.maximo + ' plazas ocupadas. Quita el acceso a un usuario para poder crear otro.</p>') + '</div>';
+      app.onclick = function (e) {
+        var id = e.target.getAttribute && e.target.getAttribute('data-quitar');
+        if (!id || !confirm('¿Quitar el acceso al MASTER a este usuario? Seguirá teniendo su cuenta de jugador.')) return;
+        rpc('cambiar_rol', { p_user: id, p_rol: 'jugador' }).then(function () { toast('Acceso quitado. Queda ' + (pl.quedan + 1) + (pl.quedan + 1 === 1 ? ' plaza' : ' plazas')); go('usuarios'); }).catch(fail);
+      };
+      if (!pl.quedan) return;
+      $id('uok').onclick = function () {
+        var nombre = val('un').trim(), email = val('ue').trim().toLowerCase(), pass = val('up'), rol = val('ur');
+        if (!nombre || !email) return toast('Pon el nombre y el correo');
+        if (pass.length < 6) return toast('La contraseña tiene que tener al menos 6 caracteres');
+        $id('uok').disabled = true;
+        // Cliente aparte, sin guardar sesión, para no cerrar la tuya
+        var cfg = window.PG_CONFIG || {};
+        var alta = window.supabase.createClient(cfg.supabaseUrl, cfg.anonKey, { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: 'pg-alta' } });
+        alta.auth.signUp({ email: email, password: pass, options: { data: { nombre: nombre } } }).then(function (r) {
+          var existe = r.error && /already|registered|exists/i.test(r.error.message);
+          if (r.error && !existe) throw r.error;
+          var confirmar = !existe && r.data && r.data.user && !r.data.session;
+          return rpc('dar_rol_gestion', { p_email: email, p_rol: rol }).then(function (quedan) {
+            var txt = 'Usuario creado. ' + (quedan === 0 ? 'Ya no quedan plazas.' : 'Queda' + (quedan === 1 ? ' 1 plaza.' : 'n ' + quedan + ' plazas.')) +
+              (confirmar ? ' Le llegará un correo para confirmar la cuenta antes de entrar.' : '');
+            alert(txt); go('usuarios');
+          });
+        }).catch(function (e) { $id('uok').disabled = false; fail(e); });
+      };
+    });
   }
 
   // ---------------------------------------------------------------- arranque
