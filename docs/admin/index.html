@@ -161,11 +161,21 @@
       '<label>Correo</label><input id="le" type="email" style="width:100%">' +
       '<label>Contraseña</label><input id="lp" type="password" style="width:100%">' +
       '<p class="row"><button class="btn lime" id="lb">Entrar</button>' +
-      '<button class="btn" id="lr">Crear cuenta</button></p></div>';
+      '<button class="btn" id="lr">Crear cuenta</button></p>' +
+      '<p><a href="#" id="lf">He olvidado mi contraseña</a></p>' +
+      '<p class="muted">Las cuentas nuevas entran como jugador: la administración les da después el rol de recepción o de administrador (Clientes › ficha).</p></div>';
     document.getElementById('lb').onclick = function () {
       sb.auth.signInWithPassword({ email: val('le').trim(), password: val('lp') }).then(function (r) {
         if (r.error) return showLogin(r.error.message === 'Invalid login credentials' ? 'Correo o contraseña incorrectos' : r.error.message);
         start();
+      });
+    };
+    document.getElementById('lf').onclick = function (e) {
+      e.preventDefault();
+      var em = val('le').trim();
+      if (!em) return showLogin('Escribe tu correo y pulsa otra vez «He olvidado mi contraseña».');
+      sb.auth.resetPasswordForEmail(em, { redirectTo: location.origin + location.pathname }).then(function (r) {
+        showLogin(r.error ? r.error.message : 'Si ese correo tiene cuenta, te hemos enviado un enlace para poner una contraseña nueva. Ábrelo en este mismo navegador.');
       });
     };
     document.getElementById('lr').onclick = function () {
@@ -174,6 +184,24 @@
       sb.auth.signUp({ email: val('le').trim(), password: val('lp'), options: { data: { nombre: nombre } } }).then(function (r) {
         if (r.error) return showLogin(r.error.message);
         if (r.data.session) start(); else showLogin('Te hemos enviado un correo para confirmar la cuenta. Después, entra.');
+      });
+    };
+  }
+
+  // Vuelta desde el enlace del correo: pedir la contraseña nueva
+  function showNewPassword(msg) {
+    app.innerHTML = '<div class="card login"><h2>Contraseña nueva</h2>' + (msg ? '<p class="neg">' + esc(msg) + '</p>' : '') +
+      '<label>Contraseña nueva (mínimo 6 caracteres)</label><input id="np1" type="password" style="width:100%">' +
+      '<label>Repítela</label><input id="np2" type="password" style="width:100%">' +
+      '<p><button class="btn lime" id="npok">Guardar y entrar</button></p></div>';
+    document.getElementById('npok').onclick = function () {
+      var a = val('np1'), b = val('np2');
+      if (a.length < 6) return showNewPassword('Tiene que tener al menos 6 caracteres');
+      if (a !== b) return showNewPassword('Las dos contraseñas no coinciden');
+      sb.auth.updateUser({ password: a }).then(function (r) {
+        if (r.error) return showNewPassword(r.error.message);
+        history.replaceState(null, '', location.pathname);
+        start();
       });
     };
   }
@@ -1734,7 +1762,13 @@
 
   // ---------------------------------------------------------------- arranque
   if (!cfg.supabaseUrl || !cfg.anonKey) { app.innerHTML = '<p class="neg">Falta configurar config.js</p>'; return; }
-  sb.auth.getSession().then(function (r) { if (r.data && r.data.session) start(); else showLogin(); });
+  // Si se entra desde el enlace de «He olvidado mi contraseña», primero se pone la nueva
+  var recovering = /type=recovery/.test(location.hash);
+  sb.auth.onAuthStateChange(function (ev) { if (ev === 'PASSWORD_RECOVERY') { recovering = true; showNewPassword(); } });
+  sb.auth.getSession().then(function (r) {
+    if (recovering) { if (r.data && r.data.session) showNewPassword(); return; }
+    if (r.data && r.data.session) start(); else showLogin();
+  });
 })();
 </script>
 </body>

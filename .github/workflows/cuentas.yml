@@ -1,0 +1,59 @@
+name: Cuentas del club (consultar o hacer administrador)
+
+# Se lanza a mano desde GitHub › Actions. Nunca muestra contraseñas.
+on:
+  workflow_dispatch:
+    inputs:
+      email:
+        description: 'Correo de la cuenta'
+        required: true
+      accion:
+        description: 'Qué hacer'
+        required: true
+        default: consultar
+        type: choice
+        options: [consultar, hacer administrador, hacer recepcion, hacer jugador]
+
+jobs:
+  cuenta:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Consultar o cambiar el rol
+        env:
+          DB: ${{ secrets.SUPABASE_DB_URL }}
+          EMAIL: ${{ inputs.email }}
+          ACCION: ${{ inputs.accion }}
+        run: |
+          if [ -z "$DB" ]; then echo "::error::Falta el secreto SUPABASE_DB_URL"; exit 1; fi
+          export DB="$(python3 -c "
+          import os, urllib.parse as u
+          d = os.environ['DB'].strip()
+          r = u.urlsplit(d)
+          pw = u.unquote(r.password or '')
+          host = r.hostname + (':' + str(r.port) if r.port else '')
+          print(u.urlunsplit((r.scheme, u.quote(r.username, safe='.') + ':' + u.quote(pw, safe='') + '@' + host, r.path, r.query, r.fragment)))
+          ")"
+          echo "::add-mask::$DB"
+          sudo apt-get install -y -qq postgresql-client >/dev/null
+          case "$ACCION" in
+            "hacer administrador") ROL=admin ;;
+            "hacer recepcion") ROL=recepcion ;;
+            "hacer jugador") ROL=jugador ;;
+            *) ROL= ;;
+          esac
+          if [ -n "$ROL" ]; then
+            psql "$DB" -v ON_ERROR_STOP=1 -q -v email="$EMAIL" -v rol="$ROL" <<'SQL'
+          update public.profiles p set rol = :'rol'
+          from auth.users u where u.id = p.id and lower(u.email) = lower(trim(:'email'));
+          SQL
+          fi
+          echo "=== Cuenta $EMAIL ==="
+          psql "$DB" -q -v email="$EMAIL" <<'SQL'
+          select u.email as correo, p.nombre, p.rol,
+                 case when u.email_confirmed_at is null then 'sin confirmar' else 'confirmada' end as estado,
+                 to_char(u.created_at, 'DD/MM/YYYY') as alta, to_char(u.last_sign_in_at, 'DD/MM/YYYY HH24:MI') as ultimo_acceso
+          from auth.users u left join public.profiles p on p.id = u.id
+          where lower(u.email) = lower(trim(:'email'));
+          select 'Administradores del club: ' || coalesce(string_agg(u.email, ', '), 'ninguno') as admins
+          from public.profiles p join auth.users u on u.id = p.id where p.rol = 'admin';
+          SQL
