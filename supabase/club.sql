@@ -2507,3 +2507,46 @@ revoke execute on function public._gestores(uuid) from public, anon, authenticat
 grant execute on function public.plazas_gestion() to authenticated;
 grant execute on function public.usuarios_gestion() to authenticated;
 grant execute on function public.dar_rol_gestion(text, text) to authenticated;
+
+-- ---------------------------------------------------------------- BIOMECÁNICA EN EL CLUB
+-- Las sesiones de biomecánica que se hacen con la app se suben al club: las ve quien la grabó y todo el MASTER.
+-- Las fotos de cada golpe van a un almacén privado (biomecanica/<usuario>/<sesión>/<n>.jpg).
+
+create table if not exists public.biomecanica (
+  id         uuid primary key default gen_random_uuid(),
+  club_id    uuid not null references public.clubs(id) on delete cascade,
+  user_id    uuid not null default auth.uid() references public.profiles(id) on delete cascade,
+  local_id   bigint not null,
+  alumno     text not null default '',
+  alumno_id  text,
+  fecha      timestamptz not null,
+  origen     text not null default 'directo',
+  nota       numeric(3,1),
+  golpes     int not null default 0,
+  informe    jsonb not null default '{}'::jsonb,
+  datos      jsonb not null default '[]'::jsonb,
+  creado     timestamptz not null default now(),
+  unique (user_id, local_id)
+);
+create index if not exists biomecanica_club_idx on public.biomecanica (club_id, fecha desc);
+alter table public.biomecanica enable row level security;
+drop policy if exists "mias" on public.biomecanica;
+drop policy if exists "club" on public.biomecanica;
+create policy "mias" on public.biomecanica for all to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid() and club_id = public.mi_club());
+create policy "club" on public.biomecanica for all to authenticated
+  using (public.es_staff(club_id)) with check (public.es_staff(club_id));
+grant select, insert, update, delete on public.biomecanica to authenticated;
+
+insert into storage.buckets (id, name, public) values ('biomecanica', 'biomecanica', false)
+on conflict (id) do update set public = false;
+drop policy if exists "bio subir"      on storage.objects;
+drop policy if exists "bio actualizar" on storage.objects;
+drop policy if exists "bio leer"       on storage.objects;
+create policy "bio subir" on storage.objects for insert to authenticated
+  with check (bucket_id = 'biomecanica' and (storage.foldername(name))[1] = auth.uid()::text);
+create policy "bio actualizar" on storage.objects for update to authenticated
+  using (bucket_id = 'biomecanica' and (storage.foldername(name))[1] = auth.uid()::text)
+  with check (bucket_id = 'biomecanica' and (storage.foldername(name))[1] = auth.uid()::text);
+create policy "bio leer" on storage.objects for select to authenticated
+  using (bucket_id = 'biomecanica' and ((storage.foldername(name))[1] = auth.uid()::text or public.es_staff(public.mi_club())));

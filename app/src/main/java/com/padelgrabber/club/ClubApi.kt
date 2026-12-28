@@ -117,6 +117,22 @@ object ClubApi {
         send(b)
     }
 
+    /** Inserta o, si ya existe (mismas columnas de [conflict]), actualiza. */
+    fun upsert(table: String, conflict: String, row: JSONObject) {
+        val b = Request.Builder().url("$url/rest/v1/$table?on_conflict=$conflict")
+            .header("Prefer", "resolution=merge-duplicates,return=minimal")
+            .post(row.toString().toRequestBody(JSON_TYPE))
+        send(b)
+    }
+
+    /** Sube un fichero al almacén del club (lo sustituye si ya estaba). */
+    fun uploadFile(bucket: String, path: String, bytes: ByteArray, contentType: String) {
+        val b = Request.Builder().url("$url/storage/v1/object/$bucket/$path")
+            .header("x-upsert", "true")
+            .post(bytes.toRequestBody(contentType.toMediaType()))
+        send(b)
+    }
+
     fun update(pathWithFilter: String, values: JSONObject) {
         val b = Request.Builder().url("$url/rest/v1/$pathWithFilter")
             .header("Prefer", "return=minimal")

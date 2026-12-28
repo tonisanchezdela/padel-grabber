@@ -18,6 +18,7 @@ import java.util.Locale
 object TrainingSection {
 
     fun fill(act: Activity, col: LinearLayout, showTitle: Boolean = true) {
+        BiomechSync.syncLater(act)   // sube al club las sesiones que aún no estén
         // Caja propia para poder repintarla al cambiar de alumno sin tocar lo que haya encima
         val box = LinearLayout(act)
         box.orientation = LinearLayout.VERTICAL

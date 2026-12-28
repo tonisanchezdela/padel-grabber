@@ -96,7 +96,7 @@
   var app = document.getElementById('app');
   var me = null, club = null, tab = 'inicio';
   var TABS = [
-    ['inicio', 'Inicio'], ['reservas', 'Planificación'], ['partidas', 'Partidas'], ['clasif', 'Clasificación'], ['torneos', 'Torneos'], ['entrenos', 'Entrenamientos'], ['suscripciones', 'Suscripciones'], ['domotica', 'Domótica'], ['abiertas', 'Partidas abiertas'],
+    ['inicio', 'Inicio'], ['reservas', 'Planificación'], ['partidas', 'Partidas'], ['clasif', 'Clasificación'], ['torneos', 'Torneos'], ['entrenos', 'Entrenamientos'], ['biomecanica', 'Biomecánica'], ['suscripciones', 'Suscripciones'], ['domotica', 'Domótica'], ['abiertas', 'Partidas abiertas'],
     ['socios', 'Clientes'], ['economia', 'Economía'], ['pagos', 'Pagos y recargas'], ['mensajes', 'Mensajería'],
     ['correos', 'Correos'], ['multimedia', 'Multimedia'], ['noticias', 'Noticias'], ['promos', 'Promociones'],
     ['catalogo', 'Pistas y precios'], ['usuarios', 'Usuarios del MASTER'], ['club', 'Club']
@@ -236,7 +236,7 @@
     app.innerHTML = '<p class="muted">Cargando…</p>';
     var f = { inicio: inicio, reservas: reservas, partidas: partidas, clasif: clasif, torneos: torneos, entrenos: entrenos, suscripciones: suscripciones, domotica: domotica, abiertas: abiertas, socios: socios, economia: economia,
       mensajes: mensajes, correos: correos, multimedia: multimedia, noticias: noticias, promos: promos, catalogo: catalogo,
-      pagos: pagos, club: clubData, usuarios: usuarios, ficha: function () { return ficha(fichaId); } }[t];
+      pagos: pagos, biomecanica: biomecanica, club: clubData, usuarios: usuarios, ficha: function () { return ficha(fichaId); } }[t];
     Promise.resolve().then(f).catch(function (e) {
       var m = (e && e.message) || String(e);
       if (/Could not find the function|schema cache|does not exist/i.test(m))
@@ -1758,6 +1758,72 @@
         duracion_min: parseInt(val('kdu'), 10) || 90, horas_cancelacion: parseInt(val('kh'), 10) || 0, permitir_saldo_negativo: document.getElementById('kneg').checked };
       sb.from('clubs').update(upd).eq('id', c.id).select().single().then(q).then(function (n) { club = n; toast('Guardado'); }).catch(fail);
     };
+  }
+
+  // ---------------------------------------------------------------- biomecánica (sesiones subidas desde la app)
+  var bioSel = null;
+  function bioColor(n) { return n >= 80 ? '#C6F432' : n >= 60 ? '#FFD60A' : '#FF7A6B'; }
+  function bioNota(n) { return n == null ? '—' : Number(n).toLocaleString('es-ES', { minimumFractionDigits: 1, maximumFractionDigits: 1 }); }
+  function bioGolpe(x) { x = String(x || '').replace(/_/g, ' ').toLowerCase(); return x.charAt(0).toUpperCase() + x.slice(1); }
+  function biomecanica() {
+    return Promise.all([
+      sb.from('biomecanica').select('id,user_id,alumno,alumno_id,fecha,origen,nota,golpes').order('fecha', { ascending: false }).limit(500).then(q),
+      sb.from('profiles').select('id,nombre').then(q)
+    ]).then(function (r) {
+      var ses = r[0], P = {};
+      r[1].forEach(function (p) { P[p.id] = p.nombre; });
+      function quien(x) { return x.alumno && x.alumno !== 'Yo' ? x.alumno : (P[x.user_id] || 'Jugador'); }
+      if (bioSel) return bioDetalle(bioSel, ses, P, quien);
+      app.innerHTML = '<h2>Biomecánica</h2><p class="muted">Sesiones de análisis biomecánico hechas con la app (en directo o con vídeo). Se suben solas al club cuando el móvil tiene la sesión del club iniciada.</p>' +
+        (ses.length ? '<div class="card" style="overflow-x:auto"><table><tr><th>Fecha</th><th>Alumno</th><th>Grabada por</th><th>Origen</th><th>Golpes</th><th>Nota</th><th></th></tr>' +
+          ses.map(function (x) {
+            return '<tr><td>' + fdt(x.fecha) + '</td><td><b>' + esc(quien(x)) + '</b></td><td>' + esc(P[x.user_id] || '') + '</td><td>' + esc(x.origen === 'video' ? 'Vídeo' : 'Directo') +
+              '</td><td>' + x.golpes + '</td><td><b style="color:' + bioColor((x.nota || 0) * 10) + '">' + bioNota(x.nota) + '</b></td><td><button class="btn small" data-bio="' + x.id + '">Ver informe</button></td></tr>';
+          }).join('') + '</table></div>' : '<div class="card"><p class="muted">Todavía no hay sesiones. Cuando alguien haga un análisis biomecánico con la app (con su cuenta del club), aparecerá aquí.</p></div>');
+      app.onclick = function (e) { var id = e.target.getAttribute && e.target.getAttribute('data-bio'); if (id) { bioSel = id; go('biomecanica'); } };
+    });
+  }
+  function bioDetalle(id, ses, P, quien) {
+    return sb.from('biomecanica').select('*').eq('id', id).single().then(q).then(function (x) {
+      var inf = x.informe || {}, datos = x.datos || [];
+      var paths = datos.map(function (d) { return d.foto; }).filter(Boolean);
+      var mismo = ses.filter(function (o) { return o.user_id === x.user_id && (o.alumno_id || '') === (x.alumno_id || ''); })
+        .slice().sort(function (a, b) { return a.fecha < b.fecha ? -1 : 1; });
+      return (paths.length ? sb.storage.from('biomecanica').createSignedUrls(paths, 3600).then(function (r) { return r.data || []; }) : Promise.resolve([])).then(function (urls) {
+        var U = {};
+        urls.forEach(function (u) { if (u && u.path) U[u.path] = u.signedUrl; });
+        // Curva de progreso del alumno
+        var curva = '';
+        if (mismo.length > 1) {
+          var W = 560, H = 160, n = mismo.length;
+          var pts = mismo.map(function (o, i) { return [20 + i * (W - 40) / (n - 1), H - 20 - (o.nota || 0) / 10 * (H - 40)]; });
+          curva = '<div class="card"><h3 style="margin-top:0">Progreso de ' + esc(quien(x)) + '</h3><svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;max-width:640px">' +
+            [0, 5, 10].map(function (v) { var y = H - 20 - v / 10 * (H - 40); return '<line x1="20" x2="' + (W - 20) + '" y1="' + y + '" y2="' + y + '" stroke="#2a3d57"/><text x="2" y="' + (y + 4) + '" fill="#8aa" font-size="11">' + v + '</text>'; }).join('') +
+            '<polyline fill="none" stroke="#C6F432" stroke-width="3" points="' + pts.map(function (p) { return p.join(','); }).join(' ') + '"/>' +
+            pts.map(function (p, i) { return '<circle cx="' + p[0] + '" cy="' + p[1] + '" r="' + (mismo[i].id === x.id ? 7 : 4) + '" fill="' + (mismo[i].id === x.id ? '#fff' : '#C6F432') + '"><title>' + fdt(mismo[i].fecha) + ' · ' + bioNota(mismo[i].nota) + '</title></circle>'; }).join('') +
+            '</svg></div>';
+        }
+        var ant = inf.anterior != null ? (x.nota - inf.anterior) : null;
+        app.innerHTML = '<p><button class="btn small" id="bback">← Todas las sesiones</button></p>' +
+          '<h2>' + esc(quien(x)) + ' · ' + fdt(x.fecha) + '</h2>' +
+          '<div class="card"><div class="row"><div><div class="muted">Nota de la sesión</div><div style="font-size:40px;font-weight:800;color:' + bioColor((x.nota || 0) * 10) + '">' + bioNota(x.nota) + ' <span class="muted" style="font-size:18px">/ 10</span></div>' +
+          (ant != null ? '<div class="' + (ant >= 0 ? 'pos' : 'neg') + '">' + (ant >= 0 ? '▲ +' : '▼ ') + bioNota(ant) + ' respecto a la anterior (' + bioNota(inf.anterior) + ')</div>' : '') + '</div>' +
+          '<div style="margin-left:auto;text-align:right"><div class="muted">' + x.golpes + ' golpes · ' + (x.origen === 'video' ? 'vídeo' : 'en directo') + '</div><div class="muted">Grabada por ' + esc(P[x.user_id] || '') + '</div></div></div>' +
+          ((inf.porGolpe || []).length ? '<p>' + inf.porGolpe.map(function (g) { return '<span class="pill">' + esc(g.golpe) + ': ' + bioNota(g.nota) + ' (' + g.golpes + ')</span>'; }).join(' ') + '</p>' : '') + '</div>' +
+          curva +
+          '<div class="grid2"><div class="card"><h3 style="margin-top:0">Acciones a tomar</h3>' + ((inf.acciones || []).map(function (a, i) { return '<p>' + (i + 1) + '. ' + esc(a).replace(/\n/g, '<br>') + '</p>'; }).join('') || '<p class="muted">—</p>') + '</div>' +
+          '<div class="card"><h3 style="margin-top:0">Lo que sale bien</h3>' + ((inf.bien || []).map(function (a) { return '<p>✓ ' + esc(a) + '</p>'; }).join('') || '<p class="muted">—</p>') +
+          ((inf.notas || []).length ? '<p class="muted">' + inf.notas.map(esc).join('<br>') + '</p>' : '') + '</div></div>' +
+          '<h3>Golpe a golpe</h3><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px">' +
+          datos.map(function (d, i) {
+            var c = bioColor(d.score || 0);
+            return '<div class="card" style="margin:0;padding:8px;border:3px solid ' + c + '">' +
+              (d.foto && U[d.foto] ? '<img src="' + U[d.foto] + '" style="width:100%;border-radius:8px;display:block">' : '<div class="muted" style="height:60px">Sin foto</div>') +
+              '<div class="row" style="margin-top:6px"><b>' + (i + 1) + '. ' + esc(bioGolpe(d.stroke)) + '</b><b style="margin-left:auto;color:' + c + '">' + (d.score || 0) + '/100</b></div></div>';
+          }).join('') + '</div>';
+        $id('bback').onclick = function () { bioSel = null; go('biomecanica'); };
+      });
+    });
   }
 
   // ---------------------------------------------------------------- usuarios del MASTER (máximo 3)

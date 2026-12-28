@@ -38,6 +38,7 @@ object TrainingStore {
         val o = JSONObject().put("start", start).put("source", source).put("strokes", arr)
             .put("student", st.id).put("studentName", st.name)
         File(dir(ctx), "$start.json").writeText(o.toString())
+        BiomechSync.syncLater(ctx)   // al club, para que la vea el MASTER
         return true
     }
 
